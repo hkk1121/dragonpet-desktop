@@ -55,6 +55,23 @@ const ASR_DIR = fs.existsSync(path.join(PRESET_DIR, 'asr')) ? path.join(PRESET_D
 const ASR_NAME = 'sherpa-onnx-funasr-nano-int8-2025-12-30';
 const ASR_URL = `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${ASR_NAME}.tar.bz2`;
 const ASR_FILES = ['llm.int8.onnx', 'encoder_adaptor.int8.onnx', 'embedding.int8.onnx', 'Qwen3-0.6B/tokenizer.json', 'Qwen3-0.6B/vocab.json', 'Qwen3-0.6B/merges.txt'].map(f => `${ASR_NAME}/${f}`);
+// 语音唤醒：中英混合唤醒词模型（sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20 int8）和 silero VAD，随安装包带在 asar 外面（原生代码读不了 asar）
+const KWS_DIR = path.join(__dirname, 'assets', 'kws').replace(/app.asar(?=[\/])/, 'app.asar.unpacked');
+const KWS_CONFIG = {
+  featConfig: { sampleRate: 16000, featureDim: 80 },
+  modelConfig: {
+    transducer: {
+      encoder: path.join(KWS_DIR, 'encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx'),
+      decoder: path.join(KWS_DIR, 'decoder-epoch-13-avg-2-chunk-16-left-64.onnx'),
+      joiner: path.join(KWS_DIR, 'joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx')
+    },
+    tokens: path.join(KWS_DIR, 'tokens.txt'),
+    numThreads: 1,
+    provider: 'cpu'
+  }
+};
+// 默认唤醒词：拼音声母、带调韵母或英文音素，# 后面是灵敏度阈值（越小越容易唤醒）
+const WAKE_KEYWORDS = ['x iǎo l óng n iáng #0.25 @小龙娘', 'l óng n iáng #0.25 @龙娘', 'JH IY1 P IY1 T IY1 l óng n iáng #0.25 @GPT龙娘'];
 // 聊天时模型可以选的动作及给模型看的说明，回复开头用 [动作名] 指定
 const CHAT_ACTIONS = {
   happy: '开心', love: '比心（很喜欢对方时）', wave: '挥手（打招呼、道别）', jump: '蹦跳（兴奋）', think: '托腮思考',
@@ -1353,6 +1370,9 @@ const DEFAULT_CONFIG = {
   voiceInputEnabled: false,
   voiceInputKey: '163',
   voiceInputKeyLabel: '右 Ctrl',
+  wakeEnabled: false,
+  wakeWord: '',
+  wakeKeyword: '',
   topLevel: 1,
   screenEnabled: false,
   visionModel: '',
@@ -1394,6 +1414,7 @@ let dshRuns = [];              // 正在后台跑的 DSH 任务 { task, dir, chi
 let dshDone = [];              // DSH 做完、还没告诉用户的任务 { task, result }
 let todos = [];                // 用户的待办清单 { id, content, created }，完成或删除后去掉
 let reminders = [];            // 她帮用户设的提醒 { id, at（时间戳）, content }，到时间提醒后删掉
+let wakeModel = null;          // 语音唤醒的 { spotter, stream, vad }，第一次收到麦克风声音时加载，换自定义唤醒词后重新加载
 let asrProgress = '';          // 正在下载语音识别模型时的进度文字，没在下载时为空
 let uiCache = null;            // 最近一次 ui_list 读到的窗口和元素 { hwnd, proc, items: { 编号: { rid, type, name, state, rect } } }
 
@@ -1648,6 +1669,7 @@ ipcMain.handle('config:save', async (e, newConfig) => {
   const displayChanged = newConfig.displayId !== config.displayId;
   const typeChanged = newConfig.typeEnabled !== config.typeEnabled;
   const voiceInputChanged = newConfig.voiceInputEnabled !== config.voiceInputEnabled || newConfig.voiceInputKey !== config.voiceInputKey;
+  if (newConfig.wakeKeyword !== config.wakeKeyword) wakeModel = null;
   config = { ...config, ...newConfig };
   saveConfig();
   if (config.dshEnabled) fs.mkdirSync(config.dshWorkDir || DSH_DIR, { recursive: true });
@@ -2815,5 +2837,95 @@ ipcMain.handle('browser:install', async e => {
   } catch (err) {
     console.log('[browser:install] cannot open browser: ' + err.message);
     return '没找到 Edge 或 Chrome，文件夹路径已复制，请手动打开浏览器的扩展页安装';
+  }
+});
+
+// 语音唤醒：渲染进程开着麦克风一直送声音过来，平时找唤醒词，唤醒后（listening）改用 VAD 判断有没有在说话
+ipcMain.handle('asr:wake-audio', (e, samples, listening) => {
+  try {
+    if (!wakeModel) {
+      const sherpa = require('sherpa-onnx-node');
+      const keywordsFile = path.join(app.getPath('userData'), 'wake-keywords.txt');
+      // 适配好了自定义唤醒词就只认它，没有时用默认唤醒词
+      fs.writeFileSync(keywordsFile, (config.wakeKeyword ? [config.wakeKeyword] : WAKE_KEYWORDS).join('\n') + '\n');
+      const spotter = new sherpa.KeywordSpotter({ ...KWS_CONFIG, keywordsFile });
+      const vad = new sherpa.Vad({
+        sileroVad: { model: path.join(KWS_DIR, 'silero_vad.onnx'), threshold: 0.5, minSilenceDuration: 0.25, minSpeechDuration: 0.1, windowSize: 512 },
+        sampleRate: 16000, numThreads: 1, provider: 'cpu'
+      }, 30);
+      wakeModel = { spotter, stream: spotter.createStream(), vad };
+      console.log('[asr:wake-audio] wake model loaded');
+    }
+    const { spotter, stream, vad } = wakeModel;
+    if (listening) {
+      vad.acceptWaveform(samples);
+      // 只看现在有没有在说话，切出来的语音段用不到
+      while (!vad.isEmpty()) vad.pop();
+      return { speech: vad.isDetected() };
+    }
+    stream.acceptWaveform({ sampleRate: 16000, samples });
+    while (spotter.isReady(stream)) {
+      spotter.decode(stream);
+      const { keyword } = spotter.getResult(stream);
+      if (keyword) {
+        spotter.reset(stream);
+        vad.reset();
+        console.log('[asr:wake-audio] wake word detected');
+        return { keyword };
+      }
+    }
+    return {};
+  } catch (err) {
+    console.error(`[asr:wake-audio] wake failed: ${err.message}`);
+    return { error: err.message };
+  }
+});
+
+// 自定义唤醒词适配：把唤醒词转成拼音 / 英文音素，用用户录的几遍从严到松试灵敏度，每遍都能认出就返回这一档的唤醒词配置
+ipcMain.handle('asr:wake-test', (e, text, recordings) => {
+  if (e.sender !== settingsWin?.webContents) return;
+  try {
+    const { pinyin } = require('pinyin-pro');
+    const vocab = new Set(fs.readFileSync(path.join(KWS_DIR, 'tokens.txt'), 'utf-8').split(/\r?\n/).map(line => line.split(' ')[0]));
+    const phones = new Map();
+    for (const line of fs.readFileSync(path.join(KWS_DIR, 'en.phone'), 'utf-8').split(/\r?\n/)) {
+      const [word, ...units] = line.split(' ');
+      if (!phones.has(word)) phones.set(word, units);
+    }
+    // 汉字拆成声母 + 带调韵母（y、w 也当声母），英文单词查音素，查不到就按字母逐个读
+    const tokens = [];
+    for (const [, word, han] of text.matchAll(/([A-Za-z']+)|(\p{Script=Han})/gu)) {
+      if (word) {
+        tokens.push(...(phones.get(word.toUpperCase()) || [...word.toUpperCase()].flatMap(c => phones.get(c) || [c])));
+        continue;
+      }
+      const py = pinyin(han, { toneType: 'symbol' });
+      const initial = py.match(/^(zh|ch|sh|[bpmfdtnlgkhjqxrzcsyw])/)?.[0];
+      tokens.push(...(initial ? [initial, py.slice(initial.length)] : [py]));
+    }
+    if (tokens.length < 4 || !tokens.every(t => vocab.has(t))) return { error: '这个唤醒词太短或者有认不了的字，换一个试试（至少两个字，只用汉字和英文）' };
+    const sherpa = require('sherpa-onnx-node');
+    const keywordsFile = path.join(app.getPath('userData'), 'wake-test.txt');
+    for (const threshold of [0.25, 0.2, 0.15, 0.1]) {
+      const keyword = `${tokens.join(' ')} #${threshold} @${text}`;
+      fs.writeFileSync(keywordsFile, keyword + '\n');
+      const spotter = new sherpa.KeywordSpotter({ ...KWS_CONFIG, keywordsFile });
+      const hits = recordings.filter(samples => {
+        const stream = spotter.createStream();
+        // 末尾补半秒静音，让唤醒词说完就能认出
+        stream.acceptWaveform({ sampleRate: 16000, samples: Float32Array.from([...samples, ...new Float32Array(8000)]) });
+        while (spotter.isReady(stream)) {
+          spotter.decode(stream);
+          if (spotter.getResult(stream).keyword) return true;
+        }
+        return false;
+      }).length;
+      console.log(`[asr:wake-test] threshold ${threshold} detected ${hits}/${recordings.length}`);
+      if (hits === recordings.length) return { keyword };
+    }
+    return { error: '没适配上，继续用默认的唤醒词' };
+  } catch (err) {
+    console.error(`[asr:wake-test] wake test failed: ${err.message}`);
+    return { error: `适配出错了：${err.message}` };
   }
 });

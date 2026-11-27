@@ -19,6 +19,17 @@ try {
 
 async function connect() {
   if (!bridgeKey || socket) return;
+  // 桌宠启动时会把新版扩展文件复制过来，磁盘上的版本号变了就自动重新加载
+  try {
+    const { version } = await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json();
+    if (version !== chrome.runtime.getManifest().version) {
+      chrome.runtime.reload();
+      return;
+    }
+  } catch (err) {
+    console.log('[connect] cannot check extension version: ' + err.message);
+  }
+  if (socket) return;
   const ws = new WebSocket(BRIDGE_URL);
   socket = ws;
   let ready = false;

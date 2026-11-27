@@ -1166,10 +1166,14 @@ setInterval(() => {
 }, 1000);
 
 // 语音输入：按住快捷键时录音（16kHz 单声道），松开后交给主进程在本机识别，识别出的文字按回车发送的流程发出去
-let recording = null;          // 正在录音时为 { chunks, stream, audio }，没在录音时为空
-petAPI.on('asr:ptt', async down => {
+// 语音唤醒后等你说话时也算在录音（wake 为 true），这时按快捷键直接结束等待开始识别
+let recording = null;          // 正在录音时为 { chunks, stream, audio }，语音唤醒时为 { chunks, wake, start, lastSpeech }，没在录音时为空
+const onPtt = async down => {
   if (down) {
-    if (recording) return;
+    if (recording) {
+      if (recording.wake) onPtt(false);
+      return;
+    }
     const rec = recording = { chunks: [] };
     showBubble('在听……');
     try {
@@ -1221,7 +1225,8 @@ petAPI.on('asr:ptt', async down => {
   chatInput.value = text;
   chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   showBubble(`「${text}」`);
-});
+};
+petAPI.on('asr:ptt', onPtt);
 
 // 右键菜单「看看我的屏幕」：和回车发送一样进入思考，由主进程截图让她说说
 petAPI.on('pet:look-screen', () => {
@@ -1261,3 +1266,63 @@ petAPI.on('pet:dsh-done', () => {
     setState('think');
   }, 1000);
 });
+
+// 语音唤醒：开着时麦克风一直开着，喊唤醒词后 3 秒内开口就接着录，说完停顿 1.5 秒交给语音识别，3 秒没开口就算了
+// 录音从唤醒词前 1.5 秒开始，连着说「小龙娘，帮我……」时整句都能识别到
+let wakeMic = null;            // 语音唤醒开着时为 { stream, audio, recent（最近几段声音） }，打不开麦克风时没有 stream
+setInterval(async () => {
+  if (!!config.wakeEnabled === !!wakeMic) return;
+  if (!config.wakeEnabled) {
+    wakeMic.stream?.getTracks().forEach(t => t.stop());
+    wakeMic.audio?.close();
+    wakeMic = null;
+    if (recording?.wake) {
+      recording = null;
+      bubble.classList.add('hidden');
+    }
+    return;
+  }
+  const mic = wakeMic = { recent: [] };
+  try {
+    mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+  } catch (err) {
+    console.error(`[wakeMic] open microphone failed: ${err.message}`);
+    showBubble(`打不开麦克风，语音唤醒用不了：${err.message}`, true);
+    hideBubbleLater(5000);
+    return;
+  }
+  if (wakeMic !== mic) {
+    mic.stream.getTracks().forEach(t => t.stop());
+    return;
+  }
+  mic.audio = new AudioContext({ sampleRate: 16000 });
+  const node = mic.audio.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = async e => {
+    const samples = e.inputBuffer.getChannelData(0).slice();
+    mic.recent = [...mic.recent, samples].slice(-6);
+    const rec = recording;
+    // 按住快捷键录音时不找唤醒词
+    if (rec && !rec.wake) return;
+    rec?.chunks.push(samples);
+    const { keyword, speech, error } = await petAPI.wakeAudio(samples, !!rec);
+    if (error || wakeMic !== mic) return;
+    if (!rec) {
+      if (!keyword || recording || chatting) return;
+      recording = { chunks: [...mic.recent], wake: true, start: performance.now(), lastSpeech: 0 };
+      showBubble('在听……');
+      return;
+    }
+    if (recording !== rec) return;
+    const now = performance.now();
+    // 唤醒词刚说完的尾音不算开口
+    if (speech && now - rec.start > 300) rec.lastSpeech = now;
+    if (!rec.lastSpeech && now - rec.start > 3000) {
+      recording = null;
+      bubble.classList.add('hidden');
+    } else if (rec.lastSpeech && (now - rec.lastSpeech > 1500 || now - rec.start > 30000)) {
+      onPtt(false);
+    }
+  };
+  mic.audio.createMediaStreamSource(mic.stream).connect(node);
+  node.connect(mic.audio.destination);
+}, 1000);

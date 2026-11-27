@@ -1,5 +1,6 @@
 const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'voiceEnabled', 'voiceVolume',
   'petName', 'userName', 'personality', 'replyStyle', 'memoryEnabled', 'memories', 'proactiveEnabled', 'aboutMe', 'windowAware', 'voiceInputEnabled', 'voiceInputKey', 'voiceInputKeyLabel',
+  'wakeEnabled', 'wakeWord', 'wakeKeyword',
   'screenEnabled', 'visionModel', 'screenBlacklist', 'toolsEnabled',
   'dshEnabled', 'dshPath', 'dshModel', 'dshWorkDir', 'topLevel'];
 
@@ -87,11 +88,10 @@ petAPI.getVersion().then(version => {
 document.getElementById('checkUpdate').addEventListener('click', () => petAPI.checkUpdate());
 document.getElementById('releases').addEventListener('click', () => petAPI.openReleases());
 
-// 人设设定在单独一页，点入口按钮进入，返回回到主设置；保存按钮两页共用
-for (const [id, persona] of [['openPersona', true], ['closePersona', false]]) {
+// 人设与记忆、她能做什么各在单独一页，点入口按钮进入，返回回到主设置；保存按钮各页共用
+for (const [id, page] of [['openPersona', 'personaPage'], ['openAbility', 'abilityPage'], ['closePersona', 'mainPage'], ['closeAbility', 'mainPage']]) {
   document.getElementById(id).addEventListener('click', () => {
-    document.getElementById('mainPage').hidden = persona;
-    document.getElementById('personaPage').hidden = !persona;
+    for (const p of ['mainPage', 'personaPage', 'abilityPage']) document.getElementById(p).hidden = p !== page;
     scrollTo(0, 0);
   });
 }
@@ -211,4 +211,52 @@ document.getElementById('browserInstall').addEventListener('click', async () => 
   const error = await petAPI.installBrowserExtension();
   document.getElementById('browserFolderError').textContent = error
     || '已打开扩展页，文件夹路径已复制：打开「开发人员模式」→「加载解压缩的扩展」→ 在地址栏粘贴路径，回车后点「选择文件夹」';
+});
+
+// 自定义唤醒词：改了字就要重新录音适配；录 3 遍、每遍 2.5 秒，交给主进程试灵敏度，没适配上就清空，只用默认唤醒词
+const wakeWord = document.getElementById('wakeWord');
+const wakeKeyword = document.getElementById('wakeKeyword');
+const wakeStatus = document.getElementById('wakeStatus');
+wakeWord.addEventListener('input', () => {
+  wakeKeyword.value = '';
+  wakeStatus.textContent = wakeWord.value.trim() ? '改了唤醒词，点「录音适配」才会生效' : '';
+});
+document.getElementById('wakeTest').addEventListener('click', async e => {
+  const text = wakeWord.value.trim();
+  if (!text) {
+    wakeStatus.textContent = '先填一个唤醒词';
+    return;
+  }
+  e.target.disabled = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+    const recordings = [];
+    for (let i = 1; i <= 3; i++) {
+      wakeStatus.textContent = `第 ${i} / 3 遍：现在喊「${text}」`;
+      const audio = new AudioContext({ sampleRate: 16000 });
+      const node = audio.createScriptProcessor(4096, 1, 1);
+      const chunks = [];
+      node.onaudioprocess = ev => chunks.push(ev.inputBuffer.getChannelData(0).slice());
+      audio.createMediaStreamSource(stream).connect(node);
+      node.connect(audio.destination);
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      await audio.close();
+      const samples = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+      chunks.reduce((offset, c) => (samples.set(c, offset), offset + c.length), 0);
+      recordings.push(samples);
+      wakeStatus.textContent = '好，歇一下……';
+      await new Promise(resolve => setTimeout(resolve, 800));
+    }
+    wakeStatus.textContent = '适配中……';
+    const { keyword, error } = await petAPI.wakeTest(text, recordings);
+    wakeKeyword.value = keyword || '';
+    if (!keyword) wakeWord.value = '';
+    wakeStatus.textContent = error || '适配好了，点「保存」后生效';
+  } catch (err) {
+    wakeStatus.textContent = `打不开麦克风：${err.message}`;
+  } finally {
+    stream?.getTracks().forEach(t => t.stop());
+    e.target.disabled = false;
+  }
 });

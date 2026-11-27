@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('petAPI', {
   asrDownload: () => ipcRenderer.invoke('asr:download'),
   asrDelete: () => ipcRenderer.invoke('asr:delete'),
   recognize: samples => ipcRenderer.invoke('asr:recognize', samples),
+  wakeAudio: (samples, listening) => ipcRenderer.invoke('asr:wake-audio', samples, listening),
+  wakeTest: (text, recordings) => ipcRenderer.invoke('asr:wake-test', text, recordings),
   detectDsh: () => ipcRenderer.invoke('dsh:detect'),
   revokeUiApp: proc => ipcRenderer.invoke('ui:revoke', proc),
   browserStatus: () => ipcRenderer.invoke('browser:status'),

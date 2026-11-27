@@ -141,7 +141,7 @@
     .version {
       margin: 8px 0 12px;
     }
-    /* 进入人设设定页的入口按钮 */
+    /* 进入人设与记忆、她能做什么两个子页面的入口按钮 */
     button.entry {
       display: flex;
       justify-content: space-between;
@@ -210,8 +210,10 @@
       </div>
       <input id="model" type="text" placeholder="模型名，例如 gpt-4o-mini">
       <div id="modelStatus" class="tip"></div>
-      <button id="openPersona" class="entry" type="button"><span>人设设定 <span class="tip">名字、性格、说话风格、记忆、主动搭话、看屏幕、帮我做事、浏览器扩展、DSH 连接</span></span><span>›</span></button>
     </div>
+
+    <button id="openPersona" class="entry" type="button"><span>人设与记忆 <span class="tip">名字、怎么称呼你、性格、说话风格、记忆、主动搭话</span></span><span>›</span></button>
+    <button id="openAbility" class="entry" type="button"><span>她能做什么 <span class="tip">知道我在用什么、看屏幕、帮我做事、浏览器扩展、DSH 连接</span></span><span>›</span></button>
 
     <div class="card">
       <div class="card-title">外观与行为</div>
@@ -242,6 +244,10 @@
       <label class="check"><input id="voiceEnabled" type="checkbox">说话时播放语音 <span class="tip">关闭时只显示气泡</span></label>
       <label>语音音量 <span class="tip">相对于系统音量</span></label>
       <input id="voiceVolume" type="range" min="0" max="100">
+    </div>
+
+    <div class="card">
+      <div class="card-title">语音输入</div>
       <label class="check"><input id="voiceInputEnabled" type="checkbox">语音输入 <span class="tip">按住快捷键说话，松开发送；在本机识别，声音不上传</span></label>
       <label>语音输入快捷键 <span class="tip">点一下输入框，再按想用的键或组合键（Esc 取消）；在任何窗口按住都有效，按键照常传给当前窗口，别选常用快捷键</span></label>
       <input id="voiceInputKeyLabel" type="text" readonly placeholder="点这里，然后按键">
@@ -252,6 +258,14 @@
         <button id="asrDelete" class="small" type="button">删除模型</button>
       </div>
       <div id="asrStatus" class="tip"></div>
+      <label class="check"><input id="wakeEnabled" type="checkbox">语音唤醒 <span class="tip">不用按键，喊「小龙娘」「龙娘」「GPT龙娘」叫她，3 秒内开口说，停顿 1.5 秒自动发送，按语音输入快捷键马上发送；开着时麦克风一直开着，都在本机识别，不上传</span></label>
+      <label>自定义唤醒词 <span class="tip">可以不填；填好后点「录音适配」，照提示喊 3 遍，适配好后只认这个词，没适配上就用默认唤醒词</span></label>
+      <div class="row">
+        <input id="wakeWord" type="text" placeholder="比如：小龙、Hey 龙娘">
+        <button id="wakeTest" class="small" type="button">录音适配</button>
+      </div>
+      <input id="wakeKeyword" type="hidden">
+      <div id="wakeStatus" class="tip"></div>
     </div>
 
     <div class="card">
@@ -268,7 +282,7 @@
     <div class="header">
       <button id="closePersona" class="small" type="button">‹ 返回</button>
       <div>
-        <h2>人设设定</h2>
+        <h2>人设与记忆</h2>
         <div class="subtitle">她是谁、怎么说话、记得什么</div>
       </div>
     </div>
@@ -296,11 +310,21 @@
       <label>她记得的事 <span class="tip">每行一条，可以手动修改或清空</span></label>
       <textarea id="memories" class="tall" placeholder="聊得多了她会自己记下来"></textarea>
       <label class="check"><input id="proactiveEnabled" type="checkbox">主动搭话 <span class="tip">20~40 分钟没聊天、你在用电脑时，她会按人设决定要不要主动找你说一句（只有气泡，没有语音）</span></label>
-      <label class="check"><input id="windowAware" type="checkbox">知道我在用什么 <span class="tip">聊天时带上你最近在用的软件和窗口标题，会一起发给 API 服务商；不截图</span></label>
+    </div>
+  </div>
+
+  <div id="abilityPage" hidden>
+    <div class="header">
+      <button id="closeAbility" class="small" type="button">‹ 返回</button>
+      <div>
+        <h2>她能做什么</h2>
+        <div class="subtitle">能看到什么、能帮你做什么</div>
+      </div>
     </div>
 
     <div class="card">
       <div class="card-title">看屏幕</div>
+      <label class="check"><input id="windowAware" type="checkbox">知道我在用什么 <span class="tip">聊天时带上你最近在用的软件和窗口标题，会一起发给 API 服务商；不截图</span></label>
       <label class="check"><input id="screenEnabled" type="checkbox">让她看我的屏幕 <span class="tip">右键菜单「看看我的屏幕」，或者聊天时问到屏幕上的东西，她会截一张鼠标所在屏幕的图发给 API 服务商；截图不保存、不进聊天记录</span></label>
       <label>识图模型 <span class="tip">看屏幕时用的模型，要能识图；留空用聊天模型</span></label>
       <select id="visionModelSelect"><option value="">— 先读取可用模型 —</option></select>
@@ -312,6 +336,10 @@
     <div class="card">
       <div class="card-title">帮我做事</div>
       <label class="check"><input id="toolsEnabled" type="checkbox">让她帮我做事 <span class="tip">聊天时可以让她打开网址、软件、文件和文件夹，找文件，设提醒、待办和番茄钟，读写剪贴板，往输入框里粘贴文字，切换窗口，切歌和调音量，查电脑状态，锁屏、关机，查天气，上网搜索；你直接叫她打开的软件会马上打开，她自己提议的会先在对话里问你；她不会自己主动做事</span></label>
+      <div class="row app-row">
+        <span>允许她操作的软件 <span id="uiAppsCount" class="tip"></span></span>
+        <button id="uiAppsOpen" class="small" type="button">管理</button>
+      </div>
     </div>
 
     <div class="card">
@@ -341,14 +369,6 @@
       <input id="dshModel" type="text" placeholder="留空用聊天模型">
       <label>默认工作文件夹 <span class="tip">DSH 只能改这个文件夹里的文件，每个项目在里面各占一个子文件夹；留空时用小龙娘自己的「DSH项目」文件夹（开启连接时自动创建，可以跟她说「打开 DSH 文件夹」）</span></label>
       <input id="dshWorkDir" type="text" placeholder="留空用 %APPDATA%\GPT桌宠\DSH项目">
-    </div>
-
-    <div class="card">
-      <div class="card-title">允许她操作的软件</div>
-      <div class="row app-row">
-        <span id="uiAppsCount" class="tip"></span>
-        <button id="uiAppsOpen" class="small" type="button">管理</button>
-      </div>
     </div>
   </div>
 
