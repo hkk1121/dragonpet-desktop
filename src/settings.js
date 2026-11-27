@@ -1,5 +1,7 @@
-const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'voiceEnabled', 'voiceVolume',
-  'petName', 'userName', 'personality', 'replyStyle', 'memoryEnabled', 'memories', 'proactiveEnabled'];
+const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'voiceEnabled', 'voiceVolume',
+  'petName', 'userName', 'personality', 'replyStyle', 'memoryEnabled', 'memories', 'proactiveEnabled', 'aboutMe', 'windowAware', 'voiceInputEnabled', 'voiceInputKey', 'voiceInputKeyLabel',
+  'screenEnabled', 'visionModel', 'screenBlacklist', 'toolsEnabled',
+  'dshEnabled', 'dshPath', 'dshModel', 'dshWorkDir', 'topLevel'];
 
 (async () => {
   const config = await petAPI.getConfig();
@@ -16,6 +18,10 @@ const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel'
       el.value = config[key];
     }
   }
+  showTopLevel();
+  uiApps = config.uiApps;
+  appNotes = config.appNotes;
+  showUiApps();
   if (config.apiKey) loadModels();
 })();
 
@@ -41,6 +47,10 @@ const modelStatus = document.getElementById('modelStatus');
 modelSelect.addEventListener('change', () => {
   if (modelSelect.value) document.getElementById('model').value = modelSelect.value;
 });
+const visionModelSelect = document.getElementById('visionModelSelect');
+visionModelSelect.addEventListener('change', () => {
+  document.getElementById('visionModel').value = visionModelSelect.value;
+});
 document.getElementById('loadModels').addEventListener('click', loadModels);
 document.getElementById('apiKey').addEventListener('change', loadModels);
 document.getElementById('baseURL').addEventListener('change', loadModels);
@@ -64,6 +74,10 @@ async function loadModels() {
   const current = document.getElementById('model').value.trim();
   modelSelect.replaceChildren(...models.map(id => new Option(id, id, false, id === current)));
   if (!models.includes(current)) modelSelect.prepend(new Option('— 选择模型 —', '', true, true));
+  const vision = document.getElementById('visionModel').value.trim();
+  const dsh = document.getElementById('dshModel').value.trim();
+  dshModelSelect.replaceChildren(new Option('— 用聊天模型 —', '', false, !dsh), ...models.map(id => new Option(id, id, false, id === dsh)));
+  visionModelSelect.replaceChildren(new Option('— 用聊天模型 —', '', false, !vision), ...models.map(id => new Option(id, id, false, id === vision)));
   modelStatus.textContent = `共 ${models.length} 个可用模型`;
 }
 
@@ -81,3 +95,120 @@ for (const [id, persona] of [['openPersona', true], ['closePersona', false]]) {
     scrollTo(0, 0);
   });
 }
+
+// 语音识别模型：显示是否已下载，下载中显示进度（关掉设置窗口再打开也能看到）
+const asrStatus = document.getElementById('asrStatus');
+petAPI.asrStatus().then(text => { asrStatus.textContent = text; });
+petAPI.on('asr:progress', text => { asrStatus.textContent = text; });
+document.getElementById('asrDownload').addEventListener('click', async () => {
+  asrStatus.textContent = await petAPI.asrDownload();
+});
+document.getElementById('asrDelete').addEventListener('click', async () => {
+  if (!confirm('删除语音识别模型？之后要用语音输入需要重新下载')) return;
+  asrStatus.textContent = await petAPI.asrDelete();
+});
+
+// 录制语音输入快捷键：点输入框后按键，记下虚拟键码（逗号分隔，组合键时都要按住）和显示名称；Esc 取消
+// 单独按 Ctrl/Shift/Alt/Win 时只记按下的那一侧，和别的键一起按时修饰键不分左右
+const keyLabel = document.getElementById('voiceInputKeyLabel');
+keyLabel.addEventListener('keydown', e => {
+  e.preventDefault();
+  // 中文输入法开着时拿不到真实键码
+  if (e.key === 'Escape' || e.keyCode === 229) {
+    keyLabel.blur();
+    return;
+  }
+  const sides = { Control: ['Ctrl', 0xA2, 0xA3], Shift: ['Shift', 0xA0, 0xA1], Alt: ['Alt', 0xA4, 0xA5], Meta: ['Win', 0x5B, 0x5C] }[e.key];
+  if (sides) {
+    document.getElementById('voiceInputKey').value = String(sides[e.location === 2 ? 2 : 1]);
+    keyLabel.value = `${e.location === 2 ? '右' : '左'} ${sides[0]}`;
+    return;
+  }
+  const mods = [[e.ctrlKey, 17, 'Ctrl'], [e.shiftKey, 16, 'Shift'], [e.altKey, 18, 'Alt']].filter(m => m[0]);
+  document.getElementById('voiceInputKey').value = [...mods.map(m => m[1]), e.keyCode].join(',');
+  const symbols = { Period: '.', Comma: ',', Slash: '/', Backslash: '\\', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', Backquote: '`',
+    ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Space: '空格' };
+  keyLabel.value = [...mods.map(m => m[2]), symbols[e.code] || e.code.replace(/^Key|^Digit/, '').replace(/^Numpad/, '小键盘 ')].join(' + ');
+});
+
+// 设置页开着时后台整理了长期记忆，同步显示新的记忆，免得保存时用旧内容覆盖；正在编辑时不动
+petAPI.on('config:changed', newConfig => {
+  const memories = document.getElementById('memories');
+  if (document.activeElement !== memories) memories.value = newConfig.memories;
+  uiApps = newConfig.uiApps;
+  appNotes = newConfig.appNotes;
+  showUiApps();
+});
+
+// DSH 连接：自动查找 DeepSeek Harness.exe，填进路径框
+document.getElementById('dshDetect').addEventListener('click', async () => {
+  const status = document.getElementById('dshStatus');
+  status.textContent = '查找中…';
+  const exe = await petAPI.detectDsh();
+  if (exe) document.getElementById('dshPath').value = exe;
+  status.textContent = exe ? '找到了' : '没找到，请手动填写 DeepSeek Harness.exe 的完整路径';
+});
+const dshModelSelect = document.getElementById('dshModelSelect');
+dshModelSelect.addEventListener('change', () => {
+  document.getElementById('dshModel').value = dshModelSelect.value;
+});
+
+// 置顶档位滑块：拉动时显示这一档的说明
+const topLevel = document.getElementById('topLevel');
+const showTopLevel = () => {
+  document.getElementById('topLevelLabel').textContent = ['低：平时会被别的窗口盖住，点她才到最前面', '中：置顶，被别的软件抢走置顶时马上夺回来',
+    '高：强制置顶，全屏时也显示，鼠标点不到她（右键菜单也打不开），只能用语音、托盘菜单或这里调回'][topLevel.value];
+};
+topLevel.addEventListener('input', showTopLevel);
+
+// 允许她操作的软件：小框里显示个数，点「管理」弹出列表，撤销马上生效（不用点保存）
+let uiApps = [];
+let appNotes = {};             // 她记下的每个软件的操作经验，显示在软件名下面
+const uiAppsDialog = document.getElementById('uiAppsDialog');
+function showUiApps() {
+  document.getElementById('uiAppsCount').textContent = uiApps.length ? `已允许 ${uiApps.length} 个软件` : '还没有允许过软件';
+  const list = document.getElementById('uiAppsList');
+  list.replaceChildren(...uiApps.map(proc => {
+    const row = document.createElement('div');
+    row.className = 'row app-row';
+    const name = document.createElement('span');
+    name.textContent = proc;
+    if (appNotes[proc]) {
+      const note = document.createElement('div');
+      note.className = 'tip';
+      note.textContent = appNotes[proc];
+      name.append(note);
+    }
+    const revoke = document.createElement('button');
+    revoke.className = 'small';
+    revoke.type = 'button';
+    revoke.textContent = '撤销';
+    revoke.addEventListener('click', async () => {
+      uiApps = await petAPI.revokeUiApp(proc);
+      showUiApps();
+    });
+    row.append(name, revoke);
+    return row;
+  }));
+  if (!uiApps.length) list.innerHTML = '<div class="row app-row"><span class="tip">没有</span></div>';
+}
+document.getElementById('uiAppsOpen').addEventListener('click', () => uiAppsDialog.showModal());
+document.getElementById('uiAppsClose').addEventListener('click', () => uiAppsDialog.close());
+
+const browserStatus = document.getElementById('browserStatus');
+petAPI.on('browser:connected', connected => {
+  browserStatus.textContent = connected ? '已连接' : '没连上';
+});
+petAPI.browserStatus().then(({ connected, folder }) => {
+  browserStatus.textContent = connected ? '已连接' : '没连上';
+  document.getElementById('browserFolder').textContent = folder;
+});
+document.getElementById('browserOpenFolder').addEventListener('click', async () => {
+  const error = await petAPI.openBrowserFolder();
+  document.getElementById('browserFolderError').textContent = error ? '没能打开扩展文件夹：' + error : '';
+});
+document.getElementById('browserInstall').addEventListener('click', async () => {
+  const error = await petAPI.installBrowserExtension();
+  document.getElementById('browserFolderError').textContent = error
+    || '已打开扩展页，文件夹路径已复制：打开「开发人员模式」→「加载解压缩的扩展」→ 在地址栏粘贴路径，回车后点「选择文件夹」';
+});

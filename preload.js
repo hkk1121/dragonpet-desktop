@@ -8,9 +8,10 @@ contextBridge.exposeInMainWorld('petAPI', {
   showContextMenu: () => ipcRenderer.send('pet:context-menu'),
   dragStart: () => ipcRenderer.send('pet:drag-start'),
   dragEnd: () => ipcRenderer.invoke('pet:drag-end'),
+  ground: () => ipcRenderer.send('pet:ground'),
   moveBy: dx => ipcRenderer.invoke('pet:move-by', dx),
   peek: out => ipcRenderer.send('pet:peek', out),
-  sendChat: (text, state) => ipcRenderer.send('chat:send', text, state),
+  sendChat: (text, state, look) => ipcRenderer.send('chat:send', text, state, look),
   listModels: (apiKey, baseURL, proxy) => ipcRenderer.invoke('models:list', apiKey, baseURL, proxy),
   listScreens: () => ipcRenderer.invoke('screen:list'),
   getStats: () => ipcRenderer.invoke('stats:get'),
@@ -21,5 +22,14 @@ contextBridge.exposeInMainWorld('petAPI', {
   on: (channel, callback) => ipcRenderer.on(channel, (e, ...args) => callback(...args)),
   getVersion: () => ipcRenderer.invoke('app:version'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
-  openReleases: () => ipcRenderer.send('update:releases')
+  openReleases: () => ipcRenderer.send('update:releases'),
+  asrStatus: () => ipcRenderer.invoke('asr:status'),
+  asrDownload: () => ipcRenderer.invoke('asr:download'),
+  asrDelete: () => ipcRenderer.invoke('asr:delete'),
+  recognize: samples => ipcRenderer.invoke('asr:recognize', samples),
+  detectDsh: () => ipcRenderer.invoke('dsh:detect'),
+  revokeUiApp: proc => ipcRenderer.invoke('ui:revoke', proc),
+  browserStatus: () => ipcRenderer.invoke('browser:status'),
+  openBrowserFolder: () => ipcRenderer.invoke('browser:open-folder'),
+  installBrowserExtension: () => ipcRenderer.invoke('browser:install')
 });

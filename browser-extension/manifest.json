@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "小龙娘浏览器扩展",
+  "description": "连接本机桌宠，按你的要求读取和操作网页。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6/1uSwUq0TbKpkjOr7oFP2r/EUxVXzCxMx2MNn7y6wCyzPFyCvfrG48PYUKDaM1bApdGLXQYxCmQng0mESuLIcFBGFBiTSQ24aW1U3vHCeU6rSlwLXJcK7gbXjCpUh9Dqn2cbUZCyDoBBHpTDx+yDynbB4ss04/5+xdja6bZAd3eMpMkb12bqbZsF6qXQhf8CGg8mI4uZIC8eFsZTycHZQTPoeA3XzDPG0LH8fDfCZdxY+8rHy18FMuetz5dfO4Zl6skrX61+ttUw+UR8tkfSKYseGHaZWF8wLKqxPIOCl3Aq+D6c3dpdIEgowP4ruU0MVSX/YcUjGuNDAXzwNy5VQIDAQAB",
+  "permissions": [
+    "tabs",
+    "scripting",
+    "bookmarks",
+    "activeTab",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src ws://127.0.0.1:47321"
+  }
+}

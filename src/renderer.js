@@ -67,6 +67,7 @@ let bubbleTimer = null;
 let ignoringMouse = true;
 let downPos = null;
 let dragging = false;
+let aloft = false;                // 开启「放哪停哪」时被放在半空中，悬空时不走动、不躺下，落地后恢复
 let manual = false;               // 手动播放的循环动作，持续到下次交互
 let stats = {};                   // 养成数值，字段见 main.js 的 DEFAULT_STATS
 let framePos = null;              // 跟随键盘时当前播放到的位置，为空时按时间播放
@@ -385,7 +386,13 @@ canvas.addEventListener('pointerup', async e => {
   if (dragging) {
     // 松手后在空中保持 fall 状态，落地后由 pet:landed 恢复；在屏幕左、右、上边缘附近松手时固定在那里边缘偷看
     dragging = false;
+    // 开启「放哪停哪」时轻轻松手停在原地（stay 悬空，ground 离地面很近直接站到地面上）
     const side = await petAPI.dragEnd();
+    aloft = side === 'stay';
+    if (['stay', 'ground'].includes(side)) {
+      setState('idle');
+      return;
+    }
     if (side) {
       startEdgePeek(side, true);
       return;
@@ -487,6 +494,7 @@ petAPI.on('chat:error', message => {
 });
 
 petAPI.on('pet:landed', impact => {
+  aloft = false;
   // 摔得重时摔坐在地上再站起来，特别重时再晕一会儿
   if (['drag', 'fall'].includes(state)) {
     if (impact > LAND_IMPACT) {
@@ -515,6 +523,16 @@ petAPI.on('pet:play', name => {
   if (name === 'peek' && !config.pinGPT) petAPI.peek(true);
 });
 
+// 启动时主进程告诉她是不是停在半空
+petAPI.on('pet:aloft', value => {
+  aloft = value;
+});
+
+// 「回到地面」：从原地掉下去，落地后由 pet:landed 恢复
+petAPI.on('pet:fall', () => {
+  if (!dragging) setState('fall');
+});
+
 petAPI.on('pet:open-input', () => {
   wake();
   toggleInput(true);
@@ -527,7 +545,13 @@ petAPI.on('pet:resize', size => {
 
 petAPI.on('config:changed', newConfig => {
   config = newConfig;
+  // 置顶档位可能刚从高档调回来（高档时主进程强制穿透），下次移动鼠标时重新告诉主进程要不要穿透
+  ignoringMouse = null;
   if (!config.walkEnabled && state === 'walk') setState('idle');
+  // 关掉「放哪停哪」时停在半空的她掉回地面
+  if (!config.freePlace && aloft && !['drag', 'fall'].includes(state)) petAPI.ground();
+  // 固定到 GPT 里时站在窗口底部，不算悬空
+  if (config.pinGPT) aloft = false;
   if (!config.gazeEnabled && state === 'gaze') setState('idle');
   if ((!config.edgePeekEnabled || config.pinGPT) && edgePeek) setState('idle');
 });
@@ -542,7 +566,7 @@ setInterval(() => {
     return;
   }
   if (state === 'walk') {
-    if (Math.random() < 0.15) setState('idle');
+    if (Math.random() < 0.25) setState('idle');
     return;
   }
   // 偷看一会儿后朝屏幕内走回来
@@ -562,12 +586,16 @@ setInterval(() => {
   if (state !== 'idle') return;
   const r = Math.random();
   const hour = new Date().getHours();
-  if (config.walkEnabled && !stats.barefoot && r < 0.08) {
-    facing = Math.random() < 0.5 ? -1 : 1;
-    setState('walk');
+  // 走动频率降低：落在走动区间时只有四成概率真的去走，其余这一秒什么都不做
+  // 停在半空时不走动、不躺下
+  if (config.walkEnabled && !stats.barefoot && !aloft && r < 0.08) {
+    if (Math.random() < 0.4) {
+      facing = Math.random() < 0.5 ? -1 : 1;
+      setState('walk');
+    }
   } else if (r < 0.11) {
     playOnce('jump');
-  } else if (r < 0.16) {
+  } else if (r < 0.16 && !aloft) {
     setState('lie');
   } else if (r < 0.21) {
     setState('read');
@@ -1136,3 +1164,100 @@ setInterval(() => {
   replyText = '';
   petAPI.sendChat('', state);
 }, 1000);
+
+// 语音输入：按住快捷键时录音（16kHz 单声道），松开后交给主进程在本机识别，识别出的文字按回车发送的流程发出去
+let recording = null;          // 正在录音时为 { chunks, stream, audio }，没在录音时为空
+petAPI.on('asr:ptt', async down => {
+  if (down) {
+    if (recording) return;
+    const rec = recording = { chunks: [] };
+    showBubble('在听……');
+    try {
+      rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+    } catch (err) {
+      console.error(`[asr:ptt] open microphone failed: ${err.message}`);
+      recording = null;
+      showBubble(`打不开麦克风：${err.message}`, true);
+      hideBubbleLater(5000);
+      return;
+    }
+    // 麦克风还没打开就已经松开了
+    if (recording !== rec) {
+      rec.stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    rec.audio = new AudioContext({ sampleRate: 16000 });
+    const node = rec.audio.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = e => rec.chunks.push(e.inputBuffer.getChannelData(0).slice());
+    rec.audio.createMediaStreamSource(rec.stream).connect(node);
+    node.connect(rec.audio.destination);
+    return;
+  }
+  const rec = recording;
+  recording = null;
+  if (!rec) return;
+  rec.stream?.getTracks().forEach(t => t.stop());
+  rec.audio?.close();
+  const samples = new Float32Array(rec.chunks.reduce((n, c) => n + c.length, 0));
+  rec.chunks.reduce((offset, c) => (samples.set(c, offset), offset + c.length), 0);
+  // 按得太短（不到 0.3 秒）当作误触，不识别
+  if (samples.length < 16000 * 0.3) {
+    bubble.classList.add('hidden');
+    return;
+  }
+  // 几乎没有声音时不识别，模型对着静音会乱猜出字来
+  if (!samples.some(v => Math.abs(v) > 0.02)) {
+    showBubble('没听到声音，检查一下麦克风吧～');
+    hideBubbleLater(4000);
+    return;
+  }
+  showBubble('识别中……');
+  const { text, error } = await petAPI.recognize(samples);
+  if (error || !text) {
+    showBubble(error || '没听清，再说一遍吧～', !!error);
+    hideBubbleLater(4000);
+    return;
+  }
+  chatInput.value = text;
+  chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  showBubble(`「${text}」`);
+});
+
+// 右键菜单「看看我的屏幕」：和回车发送一样进入思考，由主进程截图让她说说
+petAPI.on('pet:look-screen', () => {
+  if (chatting) return;
+  petAPI.sendChat('', state, true);
+  wake();
+  petAPI.peek(false);
+  chatting = true;
+  proactive = false;
+  replyText = '';
+  showBubble('……');
+  speak('think', 0);
+  setState('think');
+});
+
+// 她帮你设的提醒到时间了：挥手，在气泡里提醒一会儿
+petAPI.on('pet:remind', content => {
+  wake();
+  petAPI.peek(false);
+  playOnce('wave');
+  showBubble(`⏰ 提醒你：${content}`);
+  hideBubbleLater(20000);
+});
+
+// DSH 在后台做完了任务：等她空闲（没在聊天、没被拎着）时进入思考，让主进程请她汇报结果
+petAPI.on('pet:dsh-done', () => {
+  const timer = setInterval(() => {
+    if (chatting || dragging) return;
+    clearInterval(timer);
+    petAPI.sendChat('', state, false);
+    wake();
+    petAPI.peek(false);
+    chatting = true;
+    proactive = false;
+    replyText = '';
+    showBubble('……');
+    setState('think');
+  }, 1000);
+});

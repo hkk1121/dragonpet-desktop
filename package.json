@@ -1,13 +1,14 @@
 {
   "name": "gpt-desktop-pet",
   "productName": "GPT桌宠",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "接入 GPT 的桌面宠物",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --win portable",
-    "build:setup": "electron-builder --win nsis"
+    "build:setup": "electron-builder --win nsis -c.extraFiles=使用说明.txt",
+    "build:test": "electron-builder --win nsis --publish never -c.directories.output=dist-test -c.nsis.artifactName=GPT-DragonPet-Desktop-Test-${version}.exe -c.extraResources=preset -c.extraFiles=使用说明.txt"
   },
   "config": {
     "electron_mirror": "https://npmmirror.com/mirrors/electron/",
@@ -20,7 +21,9 @@
       "main.js",
       "preload.js",
       "src/**",
-      "assets/**"
+      "assets/**",
+      "!assets/pet/ChatGPT Image*",
+      "browser-extension/**"
     ],
     "win": {
       "icon": "build/icon.png"
@@ -42,6 +45,9 @@
       "createStartMenuShortcut": true,
       "shortcutName": "GPT桌宠"
     },
+    "asarUnpack": [
+      "node_modules/sherpa-onnx-win-x64/**"
+    ],
     "afterAllArtifactBuild": "./scripts/copy-setup.js"
   },
   "devDependencies": {
@@ -49,6 +55,8 @@
     "electron-builder": "^26.15.3"
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "electron-updater": "^6.8.11",
+    "sherpa-onnx-node": "^2.0.3",
+    "ws": "^8.23.0"
   }
 }
