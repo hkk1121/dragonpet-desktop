@@ -1379,7 +1379,6 @@ let fallTimer = null;
 let monitor = null;            // 监视 ChatGPT 窗口和前台全屏状态的 PowerShell 进程
 let gptLine = 'none';          // 最近一次 ChatGPT 窗口状态，格式见 MONITOR_SCRIPT
 let gptRect = null;            // 固定在 GPT 里时 ChatGPT 窗口的区域（逻辑像素），未找到窗口时为空
-let gptForeground = false;     // ChatGPT 窗口是否在前台
 let fullscreen = false;        // 前台窗口是否全屏
 let foreWin = '';              // 最近一个不是桌宠自己的前台窗口，格式为「进程名\t窗口标题」
 let hiddenByFullscreen = false;
@@ -2236,7 +2235,6 @@ while ($true) {
 function applyPin() {
   gptRect = null;
   edgeHome = null;
-  gptForeground = false;
   hiddenByFullscreen = false;
   if (!config.pinGPT) {
     // 释放到桌面：恢复置顶，回到所在屏幕任务栏上方
@@ -2299,12 +2297,14 @@ function startMonitor() {
 
 // 固定在 GPT 里时，按 ChatGPT 窗口状态显示/隐藏宠物并跟随窗口
 function followGPT() {
-  if (gptLine === 'none' || gptLine === 'min') {
-    gptRect = null;
+  const [left, top, right, bottom, fg] = gptLine.split(',').map(Number);
+  // 刚从最小化还原的一瞬间窗口还在 -32000 处，也当成最小化
+  if (gptLine === 'none' || gptLine === 'min' || left <= -32000) {
+    // 最小化时记住窗口区域，还原后回到原来的位置；窗口关掉了才重新放到右下角
+    if (gptLine === 'none') gptRect = null;
     petWin.hide();
     return;
   }
-  const [left, top, right, bottom, fg] = gptLine.split(',').map(Number);
   const rect = screen.screenToDipRect(null, { x: left, y: top, width: right - left, height: bottom - top });
   const b = petWin.getBounds();
   const inset = Math.floor((winSize.width - petSize.width) / 2);
@@ -2314,9 +2314,12 @@ function followGPT() {
   gptRect = rect;
   petWin.setBounds({ ...winSize, x, y: rect.y + rect.height - winSize.height });
   if (!petWin.isVisible()) petWin.showInactive();
-  // ChatGPT 切到前台时把宠物提到它上面
-  if (fg && !gptForeground) petWin.moveTop();
-  gptForeground = !!fg;
+  // ChatGPT 在前台时，切到前台、最大化、还原、拉伸都会把它提到最上面，每次变化都把宠物提到它上面
+  // 后台进程用 moveTop（HWND_TOP）会被系统忽略，先置顶再取消置顶才能真正排到最前
+  if (fg) {
+    petWin.setAlwaysOnTop(true);
+    petWin.setAlwaysOnTop(false);
+  }
 }
 
 // 桌面模式下前台进入/退出全屏：开启「全屏时保持显示」时压在无边框全屏窗口上面，否则隐藏，退出全屏后重新弹出
