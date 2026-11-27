@@ -459,7 +459,8 @@ async function mediaCommand([blockedUrl, expectedUrl], action, value, index) {
       duration: Number.isFinite(el.duration) ? el.duration : null,
       rate: el.playbackRate,
       paused: el.paused,
-      muted: el.muted
+      muted: el.muted,
+      volume: Math.round(el.volume * 100)
     };
   }
   try {
@@ -467,6 +468,12 @@ async function mediaCommand([blockedUrl, expectedUrl], action, value, index) {
     else if (action === 'pause' || action === 'toggle') el.pause();
     else if (action === 'mute' || action === 'unmute') el.muted = action === 'mute';
     else if (action === 'fullscreen') await el.requestFullscreen();
+    else if (action === 'volume') {
+      if (!Number.isFinite(value) || value < 0 || value > 100) return '请提供 0~100 的音量';
+      // 设了音量就顺便取消静音，不然调了也听不到
+      el.volume = value / 100;
+      el.muted = false;
+    }
     else if (action === 'rate') {
       if (!Number.isFinite(value) || value <= 0) return '请提供大于 0 的有效倍速';
       el.playbackRate = value;
@@ -489,6 +496,7 @@ async function mediaCommand([blockedUrl, expectedUrl], action, value, index) {
     backward: '已后退到 ' + Math.round(el.currentTime) + ' 秒',
     seek: '已跳到 ' + Math.round(el.currentTime) + ' 秒',
     rate: '倍速已设为 ' + el.playbackRate,
+    volume: '音量已设为 ' + Math.round(el.volume * 100),
     mute: '已静音', unmute: '已取消静音', fullscreen: '已全屏'
   }[action];
 }

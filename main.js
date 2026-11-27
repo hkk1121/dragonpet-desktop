@@ -334,7 +334,8 @@ const TOOLS = {
   },
   set_volume: {
     description: '查看或设置音量：speaker 扬声器（播放的声音）、mic 麦克风（录音的声音）、app 单独某个软件（音量合成器，比如只把网易云调小、只把游戏静音；不填 app 名字就列出正在出声的软件和各自音量）；'
-      + 'level 填 0~100 就设成这个音量，不填只查看；mute 为 true 静音、false 取消静音',
+      + 'level 填 0~100 就设成这个音量，不填只查看；mute 为 true 静音、false 取消静音；'
+      + '网页里的视频（B 站、YouTube 等）连着浏览器扩展时用 browser_media 调播放器自己的音量，不要调整个浏览器',
     parameters: {
       type: 'object',
       properties: {
@@ -1256,23 +1257,25 @@ $p | Group-Object ProcessName | % { $_.Name + "\`t" + $_.Group[0].Description + 
     run: ({ action, text }) => browserRequest('nav', { action, text })
   },
   browser_media: {
-    description: '查看网页音视频标题和进度，控制播放、跳转、倍速、静音或全屏。默认选当前标签页里正在播放的媒体',
+    description: '查看网页音视频标题、进度和音量，控制播放、跳转、倍速、音量、静音或全屏。B 站、YouTube 这类网页播放器自己的音量用 volume 调，不要用 set_volume 调整个浏览器。默认选当前标签页里正在播放的媒体',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['status', 'play', 'pause', 'toggle', 'forward', 'backward', 'seek', 'rate', 'mute', 'unmute', 'fullscreen'] },
-        value: { type: ['number', 'string'], description: '快进或快退秒数（默认 10）、跳转秒数或「1:23」、播放倍速' },
+        action: { type: 'string', enum: ['status', 'play', 'pause', 'toggle', 'forward', 'backward', 'seek', 'rate', 'volume', 'mute', 'unmute', 'fullscreen'] },
+        value: { type: ['number', 'string'], description: '快进或快退秒数（默认 10）、跳转秒数或「1:23」、播放倍速、音量 0~100（调大调小先 status 看现在多少）' },
         tab: { type: 'number', description: '可选的标签页编号' }
       },
       required: ['action']
     },
     run: async ({ action, value, tab }) => {
       const result = await browserRequest('media', { action, value, tab });
+      // 浏览器里还是旧版扩展，不认识 volume
+      if (action === 'volume' && result === '不支持的播放操作') return '浏览器扩展是旧版本，请用户在浏览器扩展页给 GPT桌宠 扩展点一下「重新加载」';
       if (typeof result === 'string') return result;
-      const { pageTitle, title, channel, current, duration, rate, paused, muted } = result;
+      const { pageTitle, title, channel, current, duration, rate, paused, muted, volume } = result;
       return '网页：「' + pageTitle + '」\n媒体：「' + title + '」' + (channel ? '，频道：' + channel : '')
         + '\n进度：' + Math.floor(current) + ' 秒 / ' + (duration == null ? '未知' : Math.floor(duration) + ' 秒')
-        + '，' + rate + ' 倍速，' + (paused ? '已暂停' : '正在播放') + '，' + (muted ? '已静音' : '未静音');
+        + '，' + rate + ' 倍速，' + (paused ? '已暂停' : '正在播放') + '，' + (muted ? '已静音' : '未静音') + (volume == null ? '' : '，音量 ' + volume);
     }
   },
   browser_shot: {
