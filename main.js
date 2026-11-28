@@ -13,8 +13,8 @@ const { WebSocket, WebSocketServer } = require('ws');
 const ASSET_DIR = path.join(__dirname, 'assets', 'pet');
 const ICON_PATH = path.join(__dirname, 'assets', 'icon.png');
 const CONFIG_PATH = path.join(app.getPath('userData'), 'config.json');
-// 体型档位：相对素材原图的比例，大档按原图像素 1:1 显示
-const SIZE_RATIOS = { small: 0.5, medium: 0.75, large: 1 };
+// 体型档位：占活动屏幕工作区高度的比例
+const SIZE_RATIOS = { small: 0.2, medium: 0.3, large: 0.4 };
 // 右键菜单「播放动作」中各动作的显示名称
 const ACTION_LABELS = {
   idle: '待机', walk: '走路', talk: '说话', happy: '开心', sleep: '睡觉', drag: '拎起',
@@ -33,10 +33,10 @@ const FOODS = {
   pepper: { label: '青椒', hunger: 5, favor: -5, dislike: true }
 };
 const STATS_PATH = path.join(app.getPath('userData'), 'stats.json');
-const EDGE_SNAP = 40;          // 拖到离屏幕左、右、上边缘多近（宠物画布到边缘的距离）时松手固定在那里边缘偷看
+const EDGE_SNAP = 0.14;       // 拖到边缘松手时触发偷看的距离，占身体宽度的比例
 const POSITION_PATH = path.join(app.getPath('userData'), 'position.json');  // 她上次待的位置 { x, y, displayId }，下次启动回到那里
 const FLING_SPEED = 8;         // 开启「放哪停哪」时，松手速度（每 16ms 的位移）低于这个算轻轻放下、停在原地，高于这个照旧甩出去
-const GROUND_SNAP = 20;        // 轻轻放下时离地面多近就直接站到地面上
+const GROUND_SNAP = 0.07;     // 轻放时吸附到地面或窗口顶边的距离，占身体高度的比例
 // 各事件的台词，键为事件，值为台词数组，第 n 条对应语音 assets/voice/<事件>_<n>.mp3
 const LINES_PATH = path.join(__dirname, 'assets', 'voice', 'lines.json');
 // 安装包发布页，检查更新读取的是 package.json 里 build.publish 配置的同一个仓库
@@ -48,7 +48,7 @@ const TIME_FORMAT = { month: 'numeric', day: 'numeric', weekday: 'short', hour: 
 // 看屏幕时回复后面跟着的屏幕描述的开头，描述不显示，存进聊天记录供之后回忆
 const SCREEN_MARK = '【屏幕】';
 const PROACTIVE_IDLE = 60;     // 用户多少秒没操作电脑时算离开，不主动搭话
-// 测试包随安装包带的预设（npm run build:test 才会打进去）：config.json 是接口配置，asr 是语音识别模型
+// 安装包带的预设：asr 是语音识别模型
 const PRESET_DIR = path.join(process.resourcesPath, 'preset');
 // 语音识别模型（Fun-ASR-Nano int8）：下载压缩包后只解出模型和分词器，放在用户数据目录下以模型命名的子目录；安装包里带了模型时直接用安装包里的
 const ASR_DIR = fs.existsSync(path.join(PRESET_DIR, 'asr')) ? path.join(PRESET_DIR, 'asr') : path.join(app.getPath('userData'), 'asr');
@@ -669,7 +669,7 @@ $r = [UIntPtr]::Zero; [void][W.U]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIn
     description: '你被用户放在半空中时，从原地掉回地面（任务栏上方）；用户叫你「下来」「回到地面」时用',
     parameters: { type: 'object', properties: {} },
     run: async () => {
-      startFall(0, 0);
+      startFall(0, 0, true);
       return '已经掉回地面';
     }
   },
@@ -1356,6 +1356,7 @@ const DEFAULT_CONFIG = {
   typeEnabled: false,
   gazeEnabled: true,
   edgePeekEnabled: true,
+  windowPerchEnabled: true,
   voiceEnabled: true,
   voiceVolume: 80,
   petName: '小龙娘',
@@ -1406,6 +1407,13 @@ let fullscreen = false;        // 前台窗口是否全屏
 let foreWin = '';              // 最近一个不是桌宠自己的前台窗口，格式为「进程名\t窗口标题」
 let hiddenByFullscreen = false;
 let fullscreenTimer = null;
+let windowAnchor = null;       // 依附窗口的句柄、横向或纵向偏移，侧边偷看时还有方向
+let windowRows = [];           // 按 Z 序从前到后排列的物理边框
+let surfacesNow = [];
+let scanGeneration = 0;
+let scanningWindows = false;
+let hasSnapshot = false;
+let sizingArea = null;
 let edgeHome = null;           // 边缘偷看前的窗口位置，不在边缘偷看时为空
 let homeDisplay = '';          // 没设置活动屏幕时她住的屏幕：启动时所在的屏幕，拖到别的屏幕松手时才换，走路和偷看不会换
 let updateDownloading = false; // 是否正在下载新版本
@@ -1425,17 +1433,16 @@ function loadConfig() {
   } catch (err) {
     console.log(`[loadConfig] use default config: ${err.message}`);
   }
-  // 还没填密钥时，用安装包里带的预设接口配置
-  if (!config.apiKey && fs.existsSync(path.join(PRESET_DIR, 'config.json'))) {
-    config = { ...config, ...JSON.parse(fs.readFileSync(path.join(PRESET_DIR, 'config.json'), 'utf-8')) };
-    console.log('[loadConfig] use preset config');
-  }
 }
 
 function saveConfig() {
   fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2));
   petWin?.webContents.send('config:changed', config);
+  if (!config.windowPerchEnabled || config.pinGPT) watchWindows(false);
+  if (windowAnchor && !config.pinGPT && (!config.windowPerchEnabled || (windowAnchor.side && !config.edgePeekEnabled))) {
+    startFall(0, 0, !!windowAnchor.side);
+  }
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('config:changed', config);
 }
 
@@ -1469,7 +1476,6 @@ function loadManifest() {
 }
 
 function createPetWindow() {
-  applySize();
   // 回到上次待的位置：那块屏幕还在才回去，没开「放哪停哪」时站到那块屏幕的地面上；否则在主屏幕右下角
   let pos = null;
   try {
@@ -1479,7 +1485,9 @@ function createPetWindow() {
   }
   const saved = pos && screen.getAllDisplays().find(d => String(d.id) === pos.displayId);
   if (saved) homeDisplay = pos.displayId;
-  const workArea = getArea(screen.getPrimaryDisplay().bounds);
+  const display = getActiveDisplay(screen.getPrimaryDisplay().bounds);
+  applySize();
+  const workArea = display.workArea;
   const inset = Math.floor((winSize.width - petSize.width) / 2);
   const groundY = workArea.y + workArea.height - winSize.height;
   petWin = new BrowserWindow({
@@ -1493,8 +1501,11 @@ function createPetWindow() {
     hasShadow: false,
     alwaysOnTop: true,
     skipTaskbar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
+  // 页面不许跳走、不许开新窗口（拖进来的文件也不会被打开），免得别的页面拿到 petAPI
+  petWin.webContents.on('will-navigate', e => e.preventDefault());
+  petWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // 默认鼠标穿透，渲染进程检测到鼠标悬停在宠物/气泡上时再关闭穿透
   petWin.setIgnoreMouseEvents(true, { forward: true });
   petWin.loadFile(path.join(__dirname, 'src', 'index.html'));
@@ -1513,8 +1524,10 @@ function openSettings() {
     title: '桌宠设置',
     icon: ICON_PATH,
     autoHideMenuBar: true,
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
+  settingsWin.webContents.on('will-navigate', e => e.preventDefault());
+  settingsWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWin.loadFile(path.join(__dirname, 'src', 'settings.html'));
 }
 
@@ -1605,7 +1618,7 @@ function buildMenu() {
     {
       label: '回到地面',
       click: () => {
-        startFall(0, 0);
+        startFall(0, 0, true);
       }
     },
     {
@@ -1677,8 +1690,9 @@ ipcMain.handle('config:save', async (e, newConfig) => {
     await applyProxy(session.defaultSession, config.proxy);
     await applyProxy(autoUpdater.netSession, config.proxy);
   }
-  if (sizeChanged) applySize();
-  if (pinChanged || displayChanged) applyPin();
+  if (sizeChanged || displayChanged) applySize(displayChanged);
+  if (pinChanged) applyPin();
+  else if (displayChanged && config.pinGPT) followGPT();
   if (fullscreenChanged) applyFullscreen();
   if (typeChanged || voiceInputChanged) startMonitor();
   console.log('[config:save] config saved');
@@ -1695,7 +1709,10 @@ ipcMain.on('pet:context-menu', () => buildMenu().popup({ window: petWin }));
 // 从边缘偷看中拖出来时不再回到原来的位置
 ipcMain.on('pet:drag-start', () => {
   clearInterval(fallTimer);
+  fallTimer = null;
   clearInterval(dragTimer);
+  windowAnchor = null;
+  watchWindows(true);
   edgeHome = null;
   const cursor = screen.getCursorScreenPoint();
   // 钻入星云时窗口被放大过，按恢复尺寸后的位置计算，宠物不会跳
@@ -1719,9 +1736,17 @@ ipcMain.on('pet:drag-start', () => {
 // 松手后按拖动速度甩出去，受重力下落到任务栏上方，碰到屏幕左右边缘和顶部时减速反弹，落地时把落地速度发给渲染进程
 // 松手时宠物在屏幕左、右、上边缘附近则不下落，返回该边（left / right / top），由渲染进程固定在那里边缘偷看
 // 开启「放哪停哪」时轻轻松手就停在原地，返回 stay（离地面很近时直接站到地面上，返回 ground）；否则返回空
-ipcMain.handle('pet:drag-end', () => {
+ipcMain.handle('pet:drag-end', async () => {
   clearInterval(dragTimer);
-  homeDisplay = String(screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id);
+  const release = dragTimer;
+  const cursor = screen.getCursorScreenPoint();
+  const bounds = petWin.getBounds();
+  const lastDisplay = getActiveDisplay(bounds).id;
+  homeDisplay = String(screen.getDisplayNearestPoint(cursor).id);
+  const display = getActiveDisplay(bounds);
+  homeDisplay = String(display.id);
+  if (display.id !== lastDisplay) applySize(true, true);
+  const edgeSnap = Math.max(8, Math.round(petSize.width * EDGE_SNAP));
   if (config.edgePeekEnabled && !config.pinGPT && manifest?.actions.edge_side && manifest.actions.edge_top) {
     const b = petWin.getBounds();
     const area = getArea(b);
@@ -1730,8 +1755,32 @@ ipcMain.handle('pet:drag-end', () => {
       left: b.x + inset - area.x,
       right: area.x + area.width - b.x - inset - petSize.width,
       top: b.y + winSize.height - petSize.height - area.y
-    }).find(([, d]) => d <= EDGE_SNAP)?.[0];
-    if (side) return side;
+    }).find(([, d]) => d <= edgeSnap)?.[0];
+    if (side) {
+      watchWindows(false);
+      return side;
+    }
+  }
+  // 极短的拖动可能早于第一份窗口快照，限时等一轮；再次被拖起时作废这次松手。
+  for (let i = 0; scanningWindows && !hasSnapshot && i < 16; i++) await new Promise(resolve => setTimeout(resolve, 16));
+  if (release !== dragTimer) return 'cancel';
+  const surfaces = surfacesNow = windowSurfaces();
+  if (config.edgePeekEnabled && manifest?.actions.edge_side) {
+    const b = petWin.getBounds();
+    for (const w of surfaces) {
+      if (cursor.y < Math.max(w.y, w.area.y) || cursor.y >= Math.min(w.bottom, w.area.y + w.area.height)) continue;
+      for (const side of ['left', 'right']) {
+        const border = side === 'left' ? w.right : w.x;
+        if (Math.abs(cursor.x - border) > edgeSnap || border <= w.area.x || border >= w.area.x + w.area.width) continue;
+        if (w.covers.some(r => r.x <= border && border < r.right && r.y <= cursor.y && cursor.y < r.bottom)) continue;
+        windowAnchor = { id: w.id, side, offset: b.y + b.height - petSize.height - w.y };
+        if (followWindow(surfaces)) {
+          petWin.webContents.send('pet:window-edge', side);
+          return 'window';
+        }
+        windowAnchor = null;
+      }
+    }
   }
   if (config.freePlace && !config.pinGPT && Math.hypot(velocity.x, velocity.y) < FLING_SPEED) {
     const b = petWin.getBounds();
@@ -1739,7 +1788,14 @@ ipcMain.handle('pet:drag-end', () => {
     const inset = Math.floor((winSize.width - petSize.width) / 2);
     const groundY = area.y + area.height - winSize.height;
     const x = Math.min(Math.max(b.x, area.x - inset), area.x + area.width - winSize.width + inset);
-    const y = groundY - b.y < GROUND_SNAP ? groundY : Math.max(b.y, area.y - winSize.height + petSize.height);
+    const groundSnap = Math.max(4, Math.round(petSize.height * GROUND_SNAP));
+    const landing = windowLanding(surfaces, x, x, b.y + b.height, b.y + b.height + groundSnap);
+    if (landing) {
+      petWin.setBounds({ ...winSize, x: landing.x, y: landing.y });
+      return 'ground';
+    }
+    watchWindows(false);
+    const y = groundY - b.y < groundSnap ? groundY : Math.max(b.y, area.y - winSize.height + petSize.height);
     petWin.setBounds({ ...winSize, x, y });
     return y === groundY ? 'ground' : 'stay';
   }
@@ -1748,15 +1804,25 @@ ipcMain.handle('pet:drag-end', () => {
 
 // 回到地面：停在半空时从原地掉下去
 ipcMain.on('pet:ground', () => {
-  startFall(0, 0);
+  startFall(0, 0, true);
 });
 
 // 走动：水平移动窗口，宠物碰到屏幕边缘时通知渲染进程掉头
-// 贴边偷看后窗口在屏幕外，此时只允许往屏幕内走，不会瞬移回来
 ipcMain.handle('pet:move-by', (e, dx) => {
   const b = petWin.getBounds();
   const workArea = getArea(b);
   const inset = Math.floor((winSize.width - petSize.width) / 2);
+  if (windowAnchor && !windowAnchor.side) {
+    const target = b.x + dx;
+    const x = Math.max(windowAnchor.minX, Math.min(target, windowAnchor.maxX));
+    if (target !== x && Math.random() < 1 / 3) {
+      startFall(dx, 0);
+      return { hitEdge: false };
+    }
+    windowAnchor.offset += x - b.x;
+    petWin.setBounds({ ...winSize, x, y: b.y });
+    return { hitEdge: x !== target, onWindow: true };
+  }
   const minX = Math.min(workArea.x - inset, b.x);
   const maxX = Math.max(workArea.x + workArea.width - winSize.width + inset, b.x);
   const x = Math.min(Math.max(b.x + dx, minX), maxX);
@@ -1875,7 +1941,8 @@ ipcMain.on('chat:send', async (e, text, current, look) => {
           tools: config.toolsEnabled && text && !look
             ? Object.entries(TOOLS).filter(([name]) => config.dshEnabled || !['dsh_task', 'dsh_stop'].includes(name)).map(([name, { description, parameters }]) => ({ type: 'function', function: { name, description, parameters } })) : undefined
         }),
-        signal: controller.signal
+        // 接口卡住时 2 分钟后放弃，免得她一直停在「……」
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)])
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
@@ -2021,7 +2088,7 @@ ipcMain.on('chat:send', async (e, text, current, look) => {
     console.error(`[chat:send] request failed: ${err.message}`);
     // 出错时去掉没回复的这条，已经调用过工具的留着，免得她不知道做过
     if (!reply && text && !did.length) history.pop();
-    petWin.webContents.send('chat:error', `出错了：${err.message}`);
+    petWin.webContents.send('chat:error', `出错了：${err.name === 'TimeoutError' ? '接口 2 分钟没有回应' : err.message}`);
   }
 });
 
@@ -2065,17 +2132,28 @@ if (!app.requestSingleInstanceLock()) {
     await applyProxy(autoUpdater.netSession, config.proxy);
     loadManifest();
     createPetWindow();
-    homeDisplay = String(screen.getDisplayMatching(petWin.getBounds()).id);
+    for (const event of ['display-metrics-changed', 'display-added', 'display-removed']) {
+      screen.on(event, (e, display) => {
+        if (petWin.isDestroyed()) return;
+        if (event === 'display-metrics-changed' && display.id !== getActiveDisplay(petWin.getBounds()).id) return;
+        applySize(true);
+        if (config.pinGPT) followGPT();
+      });
+    }
     // 每 5 秒记一次她待的位置（边缘偷看时记偷看前的位置，钻入星云时按脚底位置算），变了才写文件；固定在 GPT 里时不记
     let lastPos = '';
-    setInterval(() => {
+    const rememberPosition = () => {
       if (config.pinGPT) return;
       const b = edgeHome || petWin.getBounds();
-      const pos = JSON.stringify({ x: Math.round(b.x + (b.width - winSize.width) / 2), y: b.y + b.height - winSize.height, displayId: homeDisplay });
+      const area = getArea(b);
+      const y = windowAnchor ? area.y + area.height - winSize.height : b.y + b.height - winSize.height;
+      const pos = JSON.stringify({ x: Math.round(b.x + (b.width - winSize.width) / 2), y, displayId: homeDisplay });
       if (pos === lastPos) return;
       lastPos = pos;
       fs.writeFileSync(POSITION_PATH, pos);
-    }, 5000);
+    };
+    setInterval(rememberPosition, 5000);
+    app.on('before-quit', () => { if (windowAnchor) rememberPosition(); });
     createTray();
     startMonitor();
     if (config.dshEnabled) fs.mkdirSync(config.dshWorkDir || DSH_DIR, { recursive: true });
@@ -2089,53 +2167,67 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('will-quit', () => {
     monitor?.kill();
+    monitor = null;
     for (const ws of browserServer?.clients || []) ws.terminate();
     browserServer?.close();
   });
 }
 
-// 按体型档位把素材原图尺寸换算为逻辑像素，并同步窗口尺寸（保持脚底和水平中心不动）
-function applySize() {
-  if (manifest) {
-    const ratio = SIZE_RATIOS[config.sizeLevel] || SIZE_RATIOS.medium;
-    const { scaleFactor } = screen.getPrimaryDisplay();
-    petSize = {
-      width: Math.round(manifest.width * ratio / scaleFactor),
-      height: Math.round(manifest.height * ratio / scaleFactor)
-    };
-  }
-  winSize = { width: Math.max(300, petSize.width + 40), height: petSize.height + 240 };
+// 按活动屏幕工作区高度计算体型，并以素材物理像素为上限；调整窗口时以脚底和水平中心为基准
+function applySize(displayChanged = false, fromDrag = false) {
+  const b = petWin?.getBounds() || screen.getPrimaryDisplay().bounds;
+  const display = getActiveDisplay(b);
+  const { workArea, scaleFactor } = display;
+  const previousArea = sizingArea;
+  sizingArea = workArea;
+  homeDisplay = String(display.id);
+  const { width, height } = manifest || { width: 867, height: 867 };
+  const ratio = SIZE_RATIOS[config.sizeLevel] || SIZE_RATIOS.medium;
+  const scale = Math.min(workArea.height * ratio / height, workArea.width / width, 1 / scaleFactor);
+  petSize = {
+    width: Math.max(1, Math.min(Math.round(width * scale), Math.floor(width / scaleFactor))),
+    height: Math.max(1, Math.min(Math.round(height * scale), Math.floor(height / scaleFactor)))
+  };
+  const oldWidth = winSize.width;
+  winSize = { width: Math.max(300 + petSize.width % 2, petSize.width + 40), height: petSize.height + 240 };
   if (!petWin) return;
-  const b = petWin.getBounds();
-  const workArea = getArea(b);
-  petWin.setBounds({
-    ...winSize,
-    x: Math.round(b.x + (b.width - winSize.width) / 2),
-    y: Math.min(b.y + b.height, workArea.y + workArea.height) - winSize.height
-  });
-  petWin.webContents.send('pet:resize', petSize);
+  const area = config.pinGPT && gptRect ? gptRect : workArea;
+  const reset = !fromDrag && (displayChanged || !!edgeHome);
+  const base = reset && edgeHome ? edgeHome : b;
+  const groundY = area.y + area.height - winSize.height;
+  const onGround = base.y + base.height >= area.y + area.height;
+  let y = onGround ? groundY : Math.max(area.y + petSize.height - winSize.height, base.y + base.height - winSize.height);
+  if (reset) {
+    const wasOnGround = !config.pinGPT && previousArea && base.y + base.height >= previousArea.y + previousArea.height;
+    if (wasOnGround || windowAnchor || edgeHome || fallTimer) y = groundY;
+    windowAnchor = edgeHome = null;
+    clearInterval(fallTimer);
+    fallTimer = null;
+    watchWindows(false);
+  } else if (windowAnchor && !windowAnchor.side) {
+    windowAnchor.offset += Math.round((oldWidth - winSize.width) / 2);
+  }
+  const inset = Math.floor((winSize.width - petSize.width) / 2);
+  const x = Math.round(base.x + (base.width - winSize.width) / 2);
+  petWin.setBounds({ ...winSize, x: Math.max(area.x - inset, Math.min(x, area.x + area.width - winSize.width + inset)), y });
+  petWin.webContents.send('pet:resize', petSize, reset);
+  if (reset) petWin.webContents.send('pet:aloft', y < groundY);
 }
 
-// 贴边偷看：out 为 true 时把窗口推出最近的屏幕边缘，只露出宠物的一半；为 false 时拉回屏幕内
-ipcMain.on('pet:peek', (e, out) => {
+// 回到屏幕内：窗口超出活动区域左右边缘时拉回来（走到边缘的偷看改用 pet:edge）
+ipcMain.on('pet:peek', () => {
+  if (windowAnchor) return;
   const b = petWin.getBounds();
   const workArea = getArea(b);
   const inset = Math.floor((winSize.width - petSize.width) / 2);
-  const minX = workArea.x - inset;
-  const maxX = workArea.x + workArea.width - winSize.width + inset;
-  const hide = Math.round(petSize.width / 2);
-  let x = Math.min(Math.max(b.x, minX), maxX);
-  if (out) {
-    x = b.x + b.width / 2 < workArea.x + workArea.width / 2 ? minX - hide : maxX + hide;
-  }
-  petWin.setBounds({ ...winSize, x, y: b.y });
+  const x = Math.min(Math.max(b.x, workArea.x - inset), workArea.x + workArea.width - winSize.width + inset);
+  if (x !== b.x) petWin.setBounds({ ...winSize, x, y: b.y });
 });
 
 // 活动区域：固定在 GPT 里时为 ChatGPT 窗口，否则为设置的活动屏幕（未设置时为她住的屏幕，已断开时为所在屏幕）的工作区（不含任务栏）
 function getArea(bounds) {
   if (config.pinGPT && gptRect) return gptRect;
-  const display = screen.getAllDisplays().find(d => String(d.id) === (config.displayId || homeDisplay));
-  return (display || screen.getDisplayMatching(bounds)).workArea;
+  return getActiveDisplay(bounds).workArea;
 }
 
 // 每 100ms 检查一次，有变化才输出一行：
@@ -2147,7 +2239,7 @@ function getArea(bounds) {
 // ptt 1 或 0：开启语音输入时，快捷键（组合键时为其中所有键）全部按下，或有键松开
 const MONITOR_SCRIPT = `
 Add-Type @"
-using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
+using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic; using System.Diagnostics;
 public static class WinMonitor {
   delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
@@ -2166,6 +2258,8 @@ public static class WinMonitor {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out RECT r, int size);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int k);
   static bool[] down = new bool[256];
+  static string lastSurfaces;
+  static Stopwatch surfacesAge = Stopwatch.StartNew();
   struct RECT { public int L, T, R, B; }
   struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
   public static IntPtr Find(HashSet<uint> pids) {
@@ -2194,12 +2288,34 @@ public static class WinMonitor {
     return r.L <= mi.rcMonitor.L && r.T <= mi.rcMonitor.T && r.R >= mi.rcMonitor.R && r.B >= mi.rcMonitor.B ? 1 : 0;
   }
   public static int Topmost(uint self) {
-    int r = 1;
+    int r = 1, generation = scan;
+    var rows = generation > 0 ? new StringBuilder() : null;
     EnumWindows((h, l) => {
       uint p; GetWindowThreadProcessId(h, out p);
       if (p == self && IsWindowVisible(h) && (GetWindowLong(h, -16) & 0xC00000) != 0xC00000 && (GetWindowLong(h, -20) & 8) == 0) r = 0;
+      if (rows != null && p != self && IsWindowVisible(h) && !IsIconic(h)) {
+        int style = GetWindowLong(h, -20);
+        if ((style & 0x20) != 0) return true;
+        int cloaked; RECT b;
+        if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
+        if (DwmGetWindowAttribute(h, 9, out b, 16) != 0 || b.R <= b.L || b.B <= b.T) return true;
+        var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(mi);
+        RECT bounds;
+        bool full = GetWindowRect(h, out bounds) && GetMonitorInfo(MonitorFromWindow(h, 2), ref mi)
+          && bounds.L <= mi.rcMonitor.L && bounds.T <= mi.rcMonitor.T && bounds.R >= mi.rcMonitor.R && bounds.B >= mi.rcMonitor.B;
+        bool perch = !full && !IsZoomed(h) && GetWindowTextLength(h) > 0 && (style & 0x80) == 0;
+        rows.AppendFormat("{0},{1},{2},{3},{4},{5};", h.ToInt64(), b.L, b.T, b.R, b.B, perch ? 1 : 0);
+      }
       return true;
     }, IntPtr.Zero);
+    if (rows != null) {
+      string snapshot = generation + ":" + rows;
+      if (snapshot != lastSurfaces || surfacesAge.ElapsedMilliseconds >= 1000) {
+        Console.WriteLine("surfaces " + snapshot);
+        lastSurfaces = snapshot;
+        surfacesAge.Restart();
+      }
+    }
     return r;
   }
   public static int Keys() {
@@ -2212,9 +2328,24 @@ public static class WinMonitor {
     }
     return n;
   }
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int value, int size);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  static volatile int scan;
+  public static void Listen() {
+    var reader = new System.Threading.Thread(() => {
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        int generation; if (int.TryParse(line, out generation)) scan = generation;
+      }
+      Environment.Exit(0);
+    });
+    reader.IsBackground = true;
+    reader.Start();
+  }
 }
 "@
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+[WinMonitor]::Listen()
 $self = [uint32]__PID__
 $keys = __KEYS__
 $ptt = @(__PTT__)
@@ -2258,6 +2389,14 @@ while ($true) {
 
 // 切换固定在 GPT 里 / 释放到桌面
 function applyPin() {
+  if (windowAnchor?.side) petWin.webContents.send('pet:window-edge', null);
+  windowAnchor = null;
+  watchWindows(false);
+  if (fallTimer) {
+    clearInterval(fallTimer);
+    fallTimer = null;
+    petWin.webContents.send('pet:landed', 0);
+  }
   gptRect = null;
   edgeHome = null;
   hiddenByFullscreen = false;
@@ -2287,15 +2426,30 @@ function startMonitor() {
     .replace('__PTT__', config.voiceInputEnabled ? config.voiceInputKey.replace(/[^\d,]/g, '') : '');
   monitor = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
     Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true });
+  const child = monitor;
+  const started = Date.now();
+  monitor.stdin.on('error', err => console.log(`[startMonitor] window scan input closed: ${err.message}`));
+  if (scanningWindows) {
+    hasSnapshot = false;
+    monitor.stdin.write(scanGeneration + '\n');
+  }
   let buffer = '';
   monitor.stdout.setEncoding('utf8');
   monitor.stdout.on('data', chunk => {
+    if (monitor !== child) return;
     buffer += chunk;
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop();
     for (const line of lines) {
       const [kind, value] = line.split(' ');
-      if (kind === 'gpt') {
+      if (kind === 'surfaces') {
+        const [generation, rows] = value.split(':');
+        if (!scanningWindows || Number(generation) !== scanGeneration) continue;
+        hasSnapshot = true;
+        windowRows = rows.split(';').filter(Boolean).map(row => row.split(',').map(Number));
+        surfacesNow = windowSurfaces();
+        if (windowAnchor && !followWindow(surfacesNow)) startFall(0, 0, !!windowAnchor.side);
+      } else if (kind === 'gpt') {
         gptLine = value;
         if (config.pinGPT) followGPT();
       } else if (kind === 'fs') {
@@ -2317,7 +2471,14 @@ function startMonitor() {
       }
     }
   });
-  monitor.on('exit', code => console.log(`[startMonitor] monitor exited, code: ${code}`));
+  monitor.on('exit', code => {
+    console.log(`[startMonitor] monitor exited, code: ${code}`);
+    if (monitor !== child || !petWin || petWin.isDestroyed()) return;
+    watchWindows(false);
+    if (windowAnchor) startFall(0, 0, true);
+    // 意外退出时过 3 秒重启，全屏隐藏、置顶恢复、快捷键才不会一直失效；刚启动就退出的是脚本本身有问题，不反复重启
+    if (Date.now() - started > 10000) setTimeout(() => monitor === child && startMonitor(), 3000);
+  });
 }
 
 // 固定在 GPT 里时，按 ChatGPT 窗口状态显示/隐藏宠物并跟随窗口
@@ -2445,7 +2606,7 @@ ipcMain.handle('pet:get-cursor', () => {
   return {
     x: p.x - b.x,
     y: p.y - b.y,
-    edges: inside ? { left: p.x - area.x, right: area.x + area.width - 1 - p.x, top: p.y - area.y } : null
+    edges: inside && !windowAnchor?.side ? { left: p.x - area.x, right: area.x + area.width - 1 - p.x, top: p.y - area.y } : null
   };
 });
 
@@ -2454,10 +2615,12 @@ ipcMain.handle('pet:get-cursor', () => {
 // pinned 为拖到边缘松手时：沿着该边保持松手时的位置，回来时落到正下方的地面
 ipcMain.on('pet:edge', (e, side, pinned) => {
   if (!side) {
+    if (windowAnchor?.side) startFall(0, 0, true);
     if (edgeHome) petWin.setBounds({ ...winSize, x: edgeHome.x, y: edgeHome.y });
     edgeHome = null;
     return;
   }
+  if (config.pinGPT || !config.edgePeekEnabled) return;
   const b = petWin.getBounds();
   edgeHome = edgeHome || b;
   const area = getArea(edgeHome);
@@ -2468,13 +2631,14 @@ ipcMain.on('pet:edge', (e, side, pinned) => {
   if (side === 'top') {
     // 画布放在鼠标右边，右边放不下时放左边
     const left = p.x + petSize.width > area.x + area.width ? p.x - petSize.width : p.x;
-    x = (pinned ? Math.min(Math.max(b.x + inset, area.x), area.x + area.width - petSize.width) : left) - inset;
+    const canvasX = pinned ? b.x + inset : left;
+    x = Math.min(Math.max(canvasX, area.x), area.x + area.width - petSize.width) - inset;
     y = area.y - top;
   } else {
     // 画布放在鼠标下面，下面放不下时放上面
     x = side === 'left' ? area.x - inset : area.x + area.width - winSize.width + inset;
-    y = (pinned ? Math.min(Math.max(b.y + top, area.y), area.y + area.height - petSize.height)
-      : p.y + petSize.height > area.y + area.height ? p.y - petSize.height : p.y) - top;
+    const canvasY = pinned ? b.y + top : p.y + petSize.height > area.y + area.height ? p.y - petSize.height : p.y;
+    y = Math.min(Math.max(canvasY, area.y), area.y + area.height - petSize.height) - top;
   }
   if (pinned) {
     edgeHome = { ...winSize, x: Math.min(Math.max(b.x, area.x - inset), area.x + area.width - winSize.width + inset), y: area.y + area.height - winSize.height };
@@ -2622,7 +2786,7 @@ ipcMain.handle('asr:delete', () => {
 });
 
 // 识别一段 16kHz 单声道录音，返回文字；第一次识别时加载模型，加载和识别都在后台线程，不卡住主进程
-ipcMain.handle('asr:recognize', async (e, samples) => {
+ipcMain.handle('asr:recognize', async (e, samples, wake) => {
   if (!ASR_FILES.every(f => fs.existsSync(path.join(ASR_DIR, f)))) {
     return { error: '还没有下载语音识别模型，右键我打开「设置」下载吧~' };
   }
@@ -2645,7 +2809,19 @@ ipcMain.handle('asr:recognize', async (e, samples) => {
     stream.acceptWaveform({ sampleRate: 16000, samples });
     const { text } = await recognizer.decodeAsync(stream);
     console.log(`[asr:recognize] recognized ${(samples.length / 16000).toFixed(1)}s audio`);
-    return { text: text.trim() };
+    let result = text.trim();
+    // 语音唤醒的录音从唤醒词前 1.5 秒开始，识别出的文字开头带着唤醒词：按不带声调的拼音比对（同音字也算），去掉唤醒词和后面的标点
+    if (wake) {
+      const { pinyin } = require('pinyin-pro');
+      const norm = s => pinyin(s, { toneType: 'none', separator: '' }).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const words = (config.wakeKeyword ? [config.wakeKeyword] : WAKE_KEYWORDS).map(k => norm(k.split('@').pop()));
+      for (let i = Math.min(result.length, 16); i > 0; i--) {
+        if (!words.includes(norm(result.slice(0, i)))) continue;
+        result = result.slice(i).replace(/^[\s\p{P}]+/u, '');
+        break;
+      }
+    }
+    return { text: result };
   } catch (err) {
     console.error(`[asr:recognize] recognize failed: ${err.message}`);
     return { error: `语音识别出错了：${err.message}` };
@@ -2663,7 +2839,7 @@ ipcMain.handle('ui:revoke', (e, proc) => {
 // 运行一段 PowerShell 脚本，返回标准输出；脚本以 UTF-16 编码传入，中文不会乱码，并关掉进度输出
 async function runPowerShell(script) {
   const { stdout } = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(`$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, 'utf16le').toString('base64')], { windowsHide: true });
+    Buffer.from(`$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8\n${script}`, 'utf16le').toString('base64')], { windowsHide: true, timeout: 300000 });
   return stdout;
 }
 
@@ -2680,7 +2856,11 @@ Get-ChildItem -Path $dirs -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue
 }
 
 // 从当前位置按速度 (vx, vy) 下落，渲染进程切到下落动作：受重力下落到任务栏上方，碰到屏幕左右边缘和顶部时减速反弹，落地时把落地速度发给渲染进程
-function startFall(vx, vy) {
+function startFall(vx, vy, toGround = false) {
+  const skip = windowAnchor?.id;
+  windowAnchor = null;
+  edgeHome = null;
+  watchWindows(!toGround);
   clearInterval(fallTimer);
   petWin.webContents.send('pet:fall');
   fallTimer = setInterval(() => {
@@ -2696,12 +2876,15 @@ function startFall(vx, vy) {
     const nx = Math.round(b.x + vx);
     const ny = Math.round(b.y + vy);
     const x = Math.min(Math.max(nx, minX), maxX);
-    const y = Math.min(Math.max(ny, minY), groundY);
+    const landing = vy > 0 && !toGround && windowLanding(surfacesNow, b.x, x, b.y + b.height, ny + winSize.height, skip);
+    const y = landing ? landing.y : Math.min(Math.max(ny, minY), groundY);
     if (x !== nx) vx = -vx * 0.6;
     if (ny < minY) vy = -vy * 0.6;
-    petWin.setBounds({ ...winSize, x, y });
-    if (y >= groundY) {
+    petWin.setBounds({ ...winSize, x: landing ? landing.x : x, y });
+    if (landing || y >= groundY) {
       clearInterval(fallTimer);
+      fallTimer = null;
+      if (!landing) watchWindows(false);
       petWin.webContents.send('pet:landed', Math.round(Math.hypot(vx, vy)));
     }
   }, 16);
@@ -2929,3 +3112,111 @@ ipcMain.handle('asr:wake-test', (e, text, recordings) => {
     return { error: `适配出错了：${err.message}` };
   }
 });
+
+// 拖动、下落和依附期间才要求原有监视进程在置顶检查里顺带读边框。
+function watchWindows(on) {
+  on = on && config.windowPerchEnabled && !config.pinGPT;
+  if (on === scanningWindows) return;
+  scanningWindows = on;
+  scanGeneration++;
+  windowRows = [];
+  surfacesNow = [];
+  hasSnapshot = false;
+  if (monitor?.stdin.writable) monitor.stdin.write((on ? scanGeneration : 0) + '\n');
+}
+
+function windowSurfaces() {
+  if (!scanningWindows || !windowRows.length) return [];
+  const area = getArea(petWin.getBounds());
+  const physical = screen.dipToScreenRect(null, area);
+  const scale = screen.getDisplayMatching(area).scaleFactor;
+  const covers = [], surfaces = [];
+  for (const [id, left, top, right, bottom, eligible] of windowRows) {
+    const x = Math.max(physical.x, left), y = Math.max(physical.y, top);
+    const width = Math.min(physical.x + physical.width, right) - x;
+    const height = Math.min(physical.y + physical.height, bottom) - y;
+    if (width <= 0 || height <= 0) continue;
+    // 先用活动屏上的交集选定 DPI，再还原真实边框。跨屏窗口不会在屏幕接缝多出一条边。
+    const clip = screen.screenToDipRect(null, { x, y, width, height });
+    const w = {
+      id, x: clip.x + Math.round((left - x) / scale), y: clip.y + Math.round((top - y) / scale),
+      right: clip.x + Math.round((right - x) / scale), bottom: clip.y + Math.round((bottom - y) / scale)
+    };
+    if (eligible) {
+      let spans = w.y >= area.y + petSize.height && w.y < area.y + area.height
+        ? [[Math.max(w.x, area.x), Math.min(w.right, area.x + area.width)]] : [];
+      for (const r of covers) {
+        if (r.y > w.y || r.bottom <= w.y) continue;
+        spans = spans.flatMap(([a, b]) => [[a, Math.min(b, r.x)], [Math.max(a, r.right), b]])
+          .filter(([a, b]) => b - a >= petSize.width);
+      }
+      surfaces.push({ ...w, area, spans: spans.filter(([a, b]) => b - a >= petSize.width), covers: covers.slice() });
+    }
+    covers.push(w);
+  }
+  return surfaces;
+}
+
+function windowLanding(surfaces, fromX, toX, fromFoot, toFoot, skip) {
+  const inset = Math.floor((winSize.width - petSize.width) / 2);
+  let landing;
+  for (const w of surfaces) {
+    if (w.id === skip || w.y < fromFoot || w.y > toFoot || (landing && w.y >= landing.top)) continue;
+    const t = toFoot === fromFoot ? 1 : (w.y - fromFoot) / (toFoot - fromFoot);
+    const x = Math.round(fromX + (toX - fromX) * t);
+    const center = x + winSize.width / 2;
+    for (const [a, b] of w.spans) {
+      if (center < a || center >= b) continue;
+      // 可以踩到窗口端点，但不能把脚从被盖住的顶边吸到另一侧。
+      if ((a > w.x && x + inset < a) || (b < w.right && x + inset + petSize.width > b)) continue;
+      const minX = a - inset, maxX = b - inset - petSize.width;
+      landing = { w, top: w.y, x: Math.max(minX, Math.min(x, maxX)), y: w.y - winSize.height, minX, maxX };
+      break;
+    }
+  }
+  if (landing) {
+    windowAnchor = { id: landing.w.id, offset: landing.x - landing.w.x, minX: landing.minX, maxX: landing.maxX };
+  }
+  return landing;
+}
+
+function followWindow(surfaces) {
+  const anchor = windowAnchor, w = surfaces.find(row => row.id === anchor.id);
+  if (!w) return false;
+  const b = petWin.getBounds();
+  const inset = Math.floor((winSize.width - petSize.width) / 2);
+  let x, y;
+  if (anchor.side) {
+    const left = anchor.side === 'left', border = left ? w.right : w.x;
+    const min = Math.max(w.area.y, w.y);
+    const max = Math.min(w.area.y + w.area.height, w.bottom) - petSize.height;
+    const canvasX = left ? border : border - petSize.width;
+    if (max < min || canvasX < w.area.x || canvasX + petSize.width > w.area.x + w.area.width ||
+      border <= w.area.x || border >= w.area.x + w.area.width) return false;
+    x = canvasX - inset;
+    const canvasY = Math.max(min, Math.min(w.y + anchor.offset, max));
+    y = canvasY + petSize.height - winSize.height;
+  } else {
+    x = w.x + anchor.offset;
+    const span = w.spans.find(([a, end]) => x + inset >= a && x + inset + petSize.width <= end);
+    if (!span) return false;
+    anchor.minX = span[0] - inset;
+    anchor.maxX = span[1] - petSize.width - inset;
+    y = w.y - winSize.height;
+  }
+  // 临时屏幕偷看时更新归位点；星云动画扩窗时仍以脚底为基准。
+  if (edgeHome) edgeHome = { ...winSize, x, y };
+  else {
+    x += Math.round((winSize.width - b.width) / 2);
+    y += winSize.height - b.height;
+    if (x !== b.x || y !== b.y) petWin.setBounds({ ...b, x, y });
+  }
+  return true;
+}
+
+function getActiveDisplay(bounds) {
+  const displays = screen.getAllDisplays();
+  return displays.find(d => String(d.id) === config.displayId)
+    || displays.find(d => String(d.id) === homeDisplay)
+    || screen.getDisplayMatching(bounds);
+}

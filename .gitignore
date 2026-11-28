@@ -1,7 +1,6 @@
 node_modules/
 dist/
-# 测试包：preset 里放接口密钥和语音识别模型，只打进 npm run build:test 的包，不能入库、不能发布
-dist-test/
+# preset 里是打进安装包的语音识别模型，不入库
 preset/
 # 动画素材约 1GB，不纳入版本管理，只保留格式说明和清单（获取方式见 README）
 assets/pet/*

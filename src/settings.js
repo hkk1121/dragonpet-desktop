@@ -1,4 +1,4 @@
-const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'voiceEnabled', 'voiceVolume',
+const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'windowPerchEnabled', 'voiceEnabled', 'voiceVolume',
   'petName', 'userName', 'personality', 'replyStyle', 'memoryEnabled', 'memories', 'proactiveEnabled', 'aboutMe', 'windowAware', 'voiceInputEnabled', 'voiceInputKey', 'voiceInputKeyLabel',
   'wakeEnabled', 'wakeWord', 'wakeKeyword',
   'screenEnabled', 'visionModel', 'screenBlacklist', 'toolsEnabled',
@@ -24,7 +24,12 @@ const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel'
   appNotes = config.appNotes;
   showUiApps();
   if (config.apiKey) loadModels();
-})();
+  // 读完配置才能保存，否则空表单会把配置覆盖掉
+  document.getElementById('save').disabled = false;
+})().catch(err => {
+  console.error(`[settings] load config failed: ${err.message}`);
+  document.getElementById('save').textContent = `读取配置失败，不能保存：${err.message}`;
+});
 
 document.getElementById('save').addEventListener('click', async () => {
   const config = {};
@@ -33,6 +38,8 @@ document.getElementById('save').addEventListener('click', async () => {
     if (el.type === 'checkbox') {
       config[key] = el.checked;
     } else if (['number', 'range'].includes(el.type)) {
+      // 数字框清空时不提交，免得变成 0（记忆条数为 0 会清空对话记录）
+      if (el.value === '') continue;
       config[key] = Number(el.value);
     } else {
       config[key] = el.value.trim();

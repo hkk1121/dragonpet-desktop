@@ -77,6 +77,7 @@ let gaze = null;                  // 跟随鼠标时的视线 { x, y, tx, ty }�
 let lastCursor = null;
 let lastCursorMove = 0;
 let lastKey = 0;
+let pendingEdgePeek = null;
 let edgePeek = null;              // 边缘偷看 { side, facing, pinned, start, leaving }，side 为 left / right / top，facing 为偷看前的朝向，pinned 为拖到边缘固定
 let edgeDwell = null;             // 鼠标停在屏幕边缘 { side, since }
 let edgeReadyAt = 0;              // 冷却结束时间
@@ -88,6 +89,11 @@ let nextProactive = performance.now() + PROACTIVE_AFTER;  // 下次主动搭话�
 
 function setState(next) {
   if (next === state) return;
+  if (pendingEdgePeek && (next === 'drag' || next === 'fall')) {
+    pendingEdgePeek.cancel();
+    pendingEdgePeek = null;
+    manual = false;
+  }
   // 离开边缘偷看时回到原来的位置淡入，之后冷却一会儿
   if (edgePeek && !next.startsWith('edge_')) {
     facing = edgePeek.facing;
@@ -332,16 +338,24 @@ function drawPlaceholder(now) {
   }
 }
 
+let frameFailed = false;          // 画帧出过错，只记一次日志
+
 function frame(now) {
+  // 先排下一帧，画某一帧出错（缺图、帧数不对）时画面不会永远停住
+  requestAnimationFrame(frame);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (manifest) {
-    drawSprite(now);
-    if (nebula) drawNebula(now);
-  } else {
-    drawPlaceholder(now);
+  try {
+    if (manifest) {
+      drawSprite(now);
+      if (nebula) drawNebula(now);
+    } else {
+      drawPlaceholder(now);
+    }
+  } catch (err) {
+    if (!frameFailed) console.error(`[frame] draw failed, state: ${state}, ${err.message}`);
+    frameFailed = true;
   }
   lastFrameTime = now;
-  requestAnimationFrame(frame);
 }
 
 // 鼠标在透明区域时穿透到桌面，在宠物/气泡/输入框上时可交互
@@ -388,6 +402,7 @@ canvas.addEventListener('pointerup', async e => {
     dragging = false;
     // 开启「放哪停哪」时轻轻松手停在原地（stay 悬空，ground 离地面很近直接站到地面上）
     const side = await petAPI.dragEnd();
+    if (dragging || side === 'window' || side === 'cancel') return;
     aloft = side === 'stay';
     if (['stay', 'ground'].includes(side)) {
       setState('idle');
@@ -424,6 +439,13 @@ canvas.addEventListener('pointerup', async e => {
     playOnce('happy');
     speak(asleep ? 'wake' : 'happy');
   }
+});
+
+// 拖着时丢了 pointerup（切窗口、系统弹窗）按松手处理，免得她一直黏在鼠标上；没拖动的直接作废
+canvas.addEventListener('lostpointercapture', e => {
+  if (!downPos) return;
+  if (dragging) canvas.dispatchEvent(new PointerEvent('pointerup', e));
+  else downPos = null;
 });
 
 canvas.addEventListener('contextmenu', e => {
@@ -513,6 +535,11 @@ petAPI.on('pet:landed', impact => {
 petAPI.on('pet:play', name => {
   wake();
   petAPI.peek(false);
+  // 偷看和拖到边缘松手一样从最近的屏幕左右边缘探头，停在当前高度
+  if (name === 'peek' && config.edgePeekEnabled && !config.pinGPT && manifest?.actions.edge_side && manifest.actions.edge_top) {
+    startEdgePeek(window.screenX + window.innerWidth / 2 < screen.availLeft + screen.availWidth / 2 ? 'left' : 'right', false, true);
+    return;
+  }
   speak(name);
   if (manifest?.actions[name]?.loop === false) {
     playOnce(name);
@@ -520,7 +547,6 @@ petAPI.on('pet:play', name => {
   }
   setState(name);
   manual = true;
-  if (name === 'peek' && !config.pinGPT) petAPI.peek(true);
 });
 
 // 启动时主进程告诉她是不是停在半空
@@ -538,9 +564,17 @@ petAPI.on('pet:open-input', () => {
   toggleInput(true);
 });
 
-petAPI.on('pet:resize', size => {
+petAPI.on('pet:resize', (size, reset) => {
   petSize = size;
   resizeCanvas();
+  if (reset) {
+    if (pendingEdgePeek || edgePeek || state === 'fall') {
+      manual = false;
+      setState('idle');
+    }
+    pendingEdgePeek?.cancel();
+    pendingEdgePeek = edgeDwell = null;
+  }
 });
 
 petAPI.on('config:changed', newConfig => {
@@ -614,13 +648,12 @@ setInterval(() => {
 // 走动时持续移动窗口，碰到屏幕边缘掉头，有一定概率贴边偷看（固定在 GPT 里时不偷看）
 setInterval(async () => {
   if (state !== 'walk') return;
-  const { hitEdge } = await petAPI.moveBy(facing * (manifest?.walkSpeed || 2));
-  if (!hitEdge) return;
+  const { hitEdge, onWindow } = await petAPI.moveBy(facing * (manifest?.walkSpeed || 2));
+  if (state !== 'walk' || !hitEdge) return;
   facing = -facing;
-  if (!config.pinGPT && Math.random() < 0.5) {
-    setState('peek');
-    petAPI.peek(true);
-    speak('peek');
+  if (!onWindow && config.edgePeekEnabled && !config.pinGPT && manifest?.actions.edge_side && manifest.actions.edge_top && Math.random() < 0.5) {
+    setState('idle');
+    startEdgePeek(facing > 0 ? 'left' : 'right', false, true);
   }
 }, 33);
 
@@ -655,15 +688,20 @@ setInterval(async () => {
   }
 })();
 
+let canvasResolution;
+
 // 按宠物显示尺寸设置画布，画布按物理像素分配，避免高 DPI 下发糊
 function resizeCanvas() {
   const { width, height } = petSize;
   const dpr = window.devicePixelRatio || 1;
+  canvasResolution?.removeEventListener('change', resizeCanvas);
+  canvasResolution = window.matchMedia(`(resolution: ${dpr}dppx)`);
+  canvasResolution.addEventListener('change', resizeCanvas, { once: true });
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
-  ctx.scale(dpr, dpr);
+  ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
   // 像素风素材关闭平滑，避免放大后发糊
   ctx.imageSmoothingEnabled = !manifest?.pixelArt;
   ctx.imageSmoothingQuality = 'high';
@@ -756,7 +794,7 @@ setInterval(async () => {
   if (edgePeek) {
     // 鼠标离画布中心超过 1.5 个身位
     const far = Math.hypot(p.x - window.innerWidth / 2, p.y - window.innerHeight + petSize.height / 2) > petSize.width * 1.5;
-    if (state.startsWith('edge_') && !edgePeek.leaving && !edgePeek.pinned && (far || now - edgePeek.start > EDGE_PEEK_MAX)) {
+    if (state.startsWith('edge_') && !edgePeek.leaving && !edgePeek.pinned && ((far && !edgePeek.stay) || now - edgePeek.start > EDGE_PEEK_MAX)) {
       const peek = edgePeek;
       peek.leaving = now;
       setTimeout(() => peek === edgePeek && setState('idle'), EDGE_SLIDE);
@@ -960,20 +998,25 @@ function glTexture(url, isFlow) {
 
 // 边缘偷看：原地淡出的同时加载好帧，再从 side 那条边滑出来（右边缘水平翻转）；pinned 为拖到边缘松手时，固定在那里不会自己缩回去
 // 淡出期间不被行为决策打断，有交互时取消（固定时不取消，否则会停在半空）；睡着时也会醒来偷看，回来后过一会儿再睡
-async function startEdgePeek(side, pinned) {
+// stay 为走到边缘或菜单播放时：停在当前高度，鼠标远近不影响，看够了或被点击时缩回
+async function startEdgePeek(side, pinned, stay = false) {
   const name = side === 'top' ? 'edge_top' : 'edge_side';
   lastInteract = performance.now();
   manual = true;
   const fade = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, fill: 'forwards' });
-  await Promise.all([fade.finished, loadAction(name).catch(() => {})]);
-  if (dragging || (!manual && !pinned)) {
+  pendingEdgePeek = fade;
+  await Promise.all([fade.finished.catch(() => {}), loadAction(name).catch(() => {})]);
+  const cancelled = pendingEdgePeek !== fade;
+  if (!cancelled) pendingEdgePeek = null;
+  if (cancelled || dragging || !config.edgePeekEnabled || config.pinGPT || (!manual && !pinned)) {
+    if (!cancelled) manual = false;
     fade.cancel();
     return;
   }
   manual = false;
-  edgePeek = { side, facing, pinned, start: performance.now(), leaving: 0 };
+  edgePeek = { side, facing, pinned, stay, start: performance.now(), leaving: 0 };
   facing = side === 'right' ? -1 : 1;
-  petAPI.edge(side, pinned);
+  petAPI.edge(side, pinned || stay);
   setState(name);
   speak('peek');
   fade.cancel();
@@ -1216,7 +1259,7 @@ const onPtt = async down => {
     return;
   }
   showBubble('识别中……');
-  const { text, error } = await petAPI.recognize(samples);
+  const { text, error } = await petAPI.recognize(samples, !!rec.wake);
   if (error || !text) {
     showBubble(error || '没听清，再说一遍吧～', !!error);
     hideBubbleLater(4000);
@@ -1268,7 +1311,7 @@ petAPI.on('pet:dsh-done', () => {
 });
 
 // 语音唤醒：开着时麦克风一直开着，喊唤醒词后 3 秒内开口就接着录，说完停顿 1.5 秒交给语音识别，3 秒没开口就算了
-// 录音从唤醒词前 1.5 秒开始，连着说「小龙娘，帮我……」时整句都能识别到
+// 录音从唤醒词前 1.5 秒开始，连着说「小龙娘，帮我……」时整句都能识别到，识别后主进程会去掉开头的唤醒词
 let wakeMic = null;            // 语音唤醒开着时为 { stream, audio, recent（最近几段声音） }，打不开麦克风时没有 stream
 setInterval(async () => {
   if (!!config.wakeEnabled === !!wakeMic) return;
@@ -1326,3 +1369,16 @@ setInterval(async () => {
   mic.audio.createMediaStreamSource(mic.stream).connect(node);
   node.connect(mic.audio.destination);
 }, 1000);
+
+petAPI.on('pet:window-edge', side => {
+  if (!side) {
+    if (edgePeek?.window) setState('idle');
+    return;
+  }
+  aloft = false;
+  manual = false;
+  edgePeek = { side, facing, pinned: true, window: true, start: performance.now(), leaving: 0 };
+  facing = side === 'right' ? -1 : 1;
+  setState('edge_side');
+  speak('peek');
+});

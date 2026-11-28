@@ -171,14 +171,21 @@ public static class Uia {
     return fh;
   }
 
+  const string NoFront = "fail	没能把窗口切到前台，怕按到别的窗口上，没有操作";
+
   // 切前台：还原最小化；先按一下未分配的 0xE8 绕过前台限制（不要按 Alt，会激活菜单栏吞掉后续按键）
-  static void Activate(IntPtr h) {
+  // 返回前台是不是目标窗口的进程（它弹出的对话框也算），切不过去时不能再发键鼠
+  static bool Activate(IntPtr h) {
     if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(250); }
-    if (GetForegroundWindow() == h) return;
+    if (GetForegroundWindow() == h) return true;
     keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
     SetForegroundWindow(h);
     for (int i = 0; i < 10 && GetForegroundWindow() != h; i++) Thread.Sleep(30);
     Thread.Sleep(60);
+    uint want, got;
+    GetWindowThreadProcessId(h, out want);
+    GetWindowThreadProcessId(GetForegroundWindow(), out got);
+    return got == want;
   }
 
   // 在屏幕物理坐标 (x,y) 用鼠标操作，how：click 单击 / double 双击 / right 右键 / hover 悬停 / scroll 滚轮（wheel 格，正数往上）
@@ -499,7 +506,7 @@ public static class Uia {
       // 滚动不指定元素时在窗口中间滚；text 是滚几格（正数往上）
       if (rid == "" && action == "scroll") {
         var wb = Bounds(h);
-        Activate(h);
+        if (!Activate(h)) return NoFront;
         MouseClick(wb.X + wb.Width / 2, wb.Y + wb.Height / 2, "scroll", int.Parse(text));
         return "ok\t窗口中间滚动";
       }
@@ -513,7 +520,7 @@ public static class Uia {
         var mr = el.Current.BoundingRectangle;
         if (mr.IsEmpty || double.IsInfinity(mr.X) || mr.Width < 1 || mr.Height < 1 || el.Current.IsOffscreen) return "fail\t元素不在屏幕上，没法用鼠标";
         int mx = (int)Math.Round(mr.X + mr.Width / 2), my = (int)Math.Round(mr.Y + mr.Height / 2);
-        Activate(h);
+        if (!Activate(h)) return NoFront;
         MouseClick(mx, my, action, action == "scroll" ? int.Parse(text) : 0);
         return "ok\t鼠标(" + mx + "," + my + ")";
       }
@@ -540,7 +547,7 @@ public static class Uia {
         var r = el.Current.BoundingRectangle;
         if (r.IsEmpty || double.IsInfinity(r.X) || r.Width < 1 || r.Height < 1 || el.Current.IsOffscreen) return "fail\t元素不在屏幕上，没法鼠标点击";
         int cx = (int)Math.Round(r.X + r.Width / 2), cy = (int)Math.Round(r.Y + r.Height / 2);
-        Activate(h);
+        if (!Activate(h)) return NoFront;
         MouseClick(cx, cy, "click", 0);
         return "ok\t鼠标点击(" + cx + "," + cy + ")";
       }
@@ -551,17 +558,20 @@ public static class Uia {
           if (ex == null) return "ok\tValuePattern";
         }
         // 不支持 ValuePattern（或设置失败）：聚焦后 Ctrl+A 全选，用剪贴板粘贴，粘贴完恢复原剪贴板
-        Activate(h);
+        if (!Activate(h)) return NoFront;
         el.SetFocus();
         Thread.Sleep(80);
         string how = null;
         var t = new Thread(() => {
           IDataObject old = null;
+          bool readOk = true;
           // GetDataObject 返回的是活的剪贴板代理，写入新内容后旧数据就没了，所以要把每种格式的数据先复制出来
           try {
             var live = Clipboard.GetDataObject();
             if (live != null) { old = new DataObject(); foreach (string f in live.GetFormats(false)) { try { object d = live.GetData(f, false); if (d != null) old.SetData(f, false, d); } catch { } } }
-          } catch { }
+          } catch { readOk = false; }
+          // 读不到原来的剪贴板（被别的程序占着）就不粘贴，免得粘贴完把用户的剪贴板清空
+          if (!readOk) { how = "fail	剪贴板被别的程序占着，没有粘贴"; return; }
           try {
             Clipboard.SetText(text ?? "");
             keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x41, 0, 0, UIntPtr.Zero); keybd_event(0x41, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero);
@@ -615,7 +625,7 @@ public static class Uia {
       if (bmp == null || ForceScreenCopy || IsBlack(bmp)) {
         // PrintWindow 全黑（GPU 合成的窗口常见）：退回屏幕拷贝，要先切到前台，否则拷到的是遮住它的别的窗口
         if (bmp != null) bmp.Dispose();
-        Activate(h); Thread.Sleep(150);
+        if (!Activate(h)) return NoFront; Thread.Sleep(150);
         vb = Bounds(h);
         bmp = new Bitmap(vb.Width, vb.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(vb.X, vb.Y, 0, 0, vb.Size);
@@ -641,7 +651,7 @@ public static class Uia {
       IntPtr h = new IntPtr(hwnd);
       if (!IsWindow(h)) return "gone";
       if (imgW < 1 || imgH < 1) return "fail\t图片宽高无效";
-      Activate(h);
+      if (!Activate(h)) return NoFront;
       var vb = Bounds(h);
       if (vb.Width < 1 || vb.Height < 1) return "fail\t窗口大小为 0";
       // 窗口宽高比和截图时对不上：窗口大小变了，按截图换算会点偏，要求重新截图
@@ -727,7 +737,7 @@ public static class Uia {
     string name, title;
     IntPtr h = FindWin(query, exact, self, out name, out title);
     if (h == IntPtr.Zero) return "none";
-    Activate(h);
+    if (!Activate(h)) return NoFront;
     byte[] codes = Array.ConvertAll(vks.Split(','), byte.Parse);
     // 方向键、Insert/Delete/Home/End/PgUp/PgDn、Win、菜单键是扩展键，要带 KEYEVENTF_EXTENDEDKEY，否则会被当成小键盘
     byte[] ext = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0xA3, 0xA5 };

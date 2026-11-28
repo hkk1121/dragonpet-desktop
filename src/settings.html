@@ -217,7 +217,7 @@
 
     <div class="card">
       <div class="card-title">外观与行为</div>
-      <label>体型 <span class="tip">大档为素材原图大小</span></label>
+      <label>体型 <span class="tip">按活动屏幕高度缩放，最大为素材原图尺寸</span></label>
       <select id="sizeLevel">
         <option value="small">小</option>
         <option value="medium">中</option>
@@ -230,6 +230,7 @@
       <label class="check"><input id="walkEnabled" type="checkbox">自由走动</label>
       <label class="check"><input id="freePlace" type="checkbox">放哪停哪 <span class="tip">拖到哪里轻轻松手就停在哪里，用力甩还是会掉下去；停在半空时不走动，右键菜单「回到地面」或者跟她说「下来」就掉回地面；关闭则松手总会掉到地面</span></label>
       <label class="check"><input id="gazeEnabled" type="checkbox">跟随鼠标 <span class="tip">鼠标在旁边移动时转头看向鼠标</span></label>
+      <label class="check"><input id="windowPerchEnabled" type="checkbox">站在窗口上 <span class="tip">被甩出去或走动时可以落在窗口顶上、跟着窗口走；拖到窗口左右边缘松手会从窗口后面探头（要开着边缘偷看）</span></label>
       <label class="check"><input id="edgePeekEnabled" type="checkbox">边缘偷看 <span class="tip">鼠标在屏幕左、右、上边缘停一秒时，她从那条边探出头来偷看</span></label>
       <label class="check"><input id="pinGPT" type="checkbox">固定在 GPT 里 <span class="tip">待在 ChatGPT 窗口底部，跟随窗口移动；取消则释放到桌面</span></label>
       <label>置顶档位 <span id="topLevelLabel" class="tip"></span></label>
@@ -379,7 +380,7 @@
     <div class="row app-row"><span></span><button id="uiAppsClose" class="small" type="button">关闭</button></div>
   </dialog>
 
-  <button id="save">保存</button>
+  <button id="save" disabled>保存</button>
   <div class="footer">点头摸头、点腿嫌弃，拖动可以甩出去<br>右键打开菜单，可以在菜单里和她聊天</div>
   <script src="settings.js"></script>
 </body>
