@@ -86,6 +86,10 @@ let lines = {};                   // 各事件的台词，键为事件，值为�
 let voice = null;                 // 正在播放的语音
 let proactive = false;            // 当前这次聊天是否为主动搭话
 let nextProactive = performance.now() + PROACTIVE_AFTER;  // 下次主动搭话的时间
+let playSeq = 0;                  // playOnce 的序号，同一个动作又播了一次时，上一次的定时器到点不切走
+let dshTimer = null;              // 等她空下来汇报 DSH 结果的定时器，几个任务接连做完时只留一个
+let flowResultTimer = null;
+let flowResults = [];
 
 function setState(next) {
   if (next === state) return;
@@ -499,11 +503,17 @@ petAPI.on('chat:done', () => {
     setState('idle');
   }
   proactive = false;
+  // 连续对话：这句是语音唤醒后说的，回完接着听，不用再喊唤醒词
+  if (followUp && config.followUpEnabled && wakeMic?.audio && !recording) {
+    recording = { chunks: [], wake: true, followUp: true, start: performance.now(), lastSpeech: 0 };
+  }
+  followUp = false;
   hideBubbleLater(5000 + replyText.length * 150);
 });
 
 petAPI.on('chat:error', message => {
   chatting = false;
+  followUp = false;
   nextProactive = performance.now() + PROACTIVE_AFTER * (1 + Math.random());
   // 主动搭话失败时不打扰
   if (proactive) {
@@ -710,12 +720,13 @@ function resizeCanvas() {
 // 播放一次性动作，播完播放 next（同样只播一次），没有 next 时回到待机
 function playOnce(name, next) {
   setState(name);
+  const seq = ++playSeq;
   const action = manifest?.actions[name];
   const ms = action ? (action.frameUrls?.length || action.count) / (action.fps || 8) * 1000 : 1200;
-  // 从帧加载完成开始计时，避免加载耗时吃掉播放时长
-  const loaded = action ? loadAction(name).catch(() => {}) : Promise.resolve();
+  // 从帧加载完成开始计时，避免加载耗时吃掉播放时长；光脚时加载实际显示的光脚版
+  const loaded = action ? loadAction(actionOf(name)).catch(() => {}) : Promise.resolve();
   loaded.then(() => setTimeout(() => {
-    if (state !== name) return;
+    if (state !== name || seq !== playSeq) return;
     if (next) {
       playOnce(next);
     } else {
@@ -811,7 +822,8 @@ setInterval(async () => {
 
 // 投喂：食物从头顶掉到手里再吃，吃饱了拒绝，讨厌的食物嫌弃，好感度升级时吃完比心
 petAPI.on('pet:feed', food => {
-  if (chatting || dragging) return;
+  // 她自己找吃的（self）时，睡着、在做别的动作或被摆弄着就先不吃
+  if (chatting || dragging || food.self && (manual || !['idle', 'gaze', 'walk', 'hungry', 'sad'].includes(state))) return;
   wake();
   petAPI.peek(false);
   if (!food.dislike && stats.hunger > FULL_ABOVE) {
@@ -888,6 +900,9 @@ petAPI.on('pet:shoes', () => {
     petAPI.saveStats(stats);
     playOnce(name);
     speak(name);
+  }).catch(err => {
+    console.error(`[pet:shoes] load failed: ${err.message}`);
+    manual = false;
   });
 });
 
@@ -1038,6 +1053,11 @@ petAPI.on('pet:stockings', () => {
     setState('idle');
     fade.cancel();
     canvas.animate([{ opacity: 0 }, { opacity: 1 }], 300);
+  }).catch(err => {
+    // 加载失败时恢复显示，不然她一直是透明的
+    console.error(`[pet:stockings] load failed: ${err.message}`);
+    manual = false;
+    fade.cancel();
   });
 });
 
@@ -1210,7 +1230,8 @@ setInterval(() => {
 
 // 语音输入：按住快捷键时录音（16kHz 单声道），松开后交给主进程在本机识别，识别出的文字按回车发送的流程发出去
 // 语音唤醒后等你说话时也算在录音（wake 为 true），这时按快捷键直接结束等待开始识别
-let recording = null;          // 正在录音时为 { chunks, stream, audio }，语音唤醒时为 { chunks, wake, start, lastSpeech }，没在录音时为空
+let recording = null;          // 正在录音时为 { chunks, stream, audio }，语音唤醒时为 { chunks, wake, start, lastSpeech }，连续对话接着听时多一个 followUp，没在录音时为空
+let followUp = false;          // 刚发出去的这句是语音唤醒后说的，回完话后连续对话接着听
 const onPtt = async down => {
   if (down) {
     if (recording) {
@@ -1265,6 +1286,7 @@ const onPtt = async down => {
     hideBubbleLater(4000);
     return;
   }
+  followUp = !!rec.wake;
   chatInput.value = text;
   chatInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   showBubble(`「${text}」`);
@@ -1296,9 +1318,11 @@ petAPI.on('pet:remind', content => {
 
 // DSH 在后台做完了任务：等她空闲（没在聊天、没被拎着）时进入思考，让主进程请她汇报结果
 petAPI.on('pet:dsh-done', () => {
-  const timer = setInterval(() => {
+  if (dshTimer) return;
+  dshTimer = setInterval(() => {
     if (chatting || dragging) return;
-    clearInterval(timer);
+    clearInterval(dshTimer);
+    dshTimer = null;
     petAPI.sendChat('', state, false);
     wake();
     petAPI.peek(false);
@@ -1308,6 +1332,20 @@ petAPI.on('pet:dsh-done', () => {
     showBubble('……');
     setState('think');
   }, 1000);
+});
+
+petAPI.on('pet:flow-done', result => {
+  flowResults.push(result);
+  if (flowResultTimer) return;
+  flowResultTimer = setInterval(() => {
+    if (chatting || dragging || recording) return;
+    clearInterval(flowResultTimer);
+    flowResultTimer = null;
+    wake();
+    showBubble(flowResults.join('\n'));
+    flowResults = [];
+    hideBubbleLater(20000);
+  }, 500);
 });
 
 // 语音唤醒：开着时麦克风一直开着，喊唤醒词后 3 秒内开口就接着录，说完停顿 1.5 秒交给语音识别，3 秒没开口就算了
@@ -1350,7 +1388,8 @@ setInterval(async () => {
     const { keyword, speech, error } = await petAPI.wakeAudio(samples, !!rec);
     if (error || wakeMic !== mic) return;
     if (!rec) {
-      if (!keyword || recording || chatting) return;
+      // 她在回话、执行工具时也能喊她插话（比如叫停连点），发出去后会打断这次回复
+      if (!keyword || recording) return;
       recording = { chunks: [...mic.recent], wake: true, start: performance.now(), lastSpeech: 0 };
       showBubble('在听……');
       return;
@@ -1358,10 +1397,18 @@ setInterval(async () => {
     if (recording !== rec) return;
     const now = performance.now();
     // 唤醒词刚说完的尾音不算开口
-    if (speech && now - rec.start > 300) rec.lastSpeech = now;
-    if (!rec.lastSpeech && now - rec.start > 3000) {
+    if (speech && now - rec.start > 300) {
+      // 连续对话等了一阵才开口：前面的静音不送去识别，30 秒上限从开口算起
+      if (rec.followUp && !rec.lastSpeech) {
+        rec.chunks = rec.chunks.slice(-6);
+        rec.start = now;
+      }
+      rec.lastSpeech = now;
+    }
+    // 连续对话接着听时按设置的秒数等（她也能按用户说的自己调），气泡里是她的回复，没开口也不收起
+    if (!rec.lastSpeech && now - rec.start > (rec.followUp ? config.followUpSeconds * 1000 : 3000)) {
       recording = null;
-      bubble.classList.add('hidden');
+      if (!rec.followUp) bubble.classList.add('hidden');
     } else if (rec.lastSpeech && (now - rec.lastSpeech > 1500 || now - rec.start > 30000)) {
       onPtt(false);
     }

@@ -1,7 +1,7 @@
 const BRIDGE_URL = 'ws://127.0.0.1:47321';
 const RECONNECT_ALARM = 'pet-browser-reconnect';
-// 支付、银行、浏览器内置页和扩展商店不读取、不操作。
-const BLOCKED_URL = /^(?!https?:\/\/)|pay|bank|wallet|checkout|cashier|^https?:\/\/(?:(?:microsoftedge\.microsoft\.com\.?(?::\d+)?\/addons|chrome\.google\.com\.?(?::\d+)?\/webstore)(?:[/?#]|$)|chromewebstore\.google\.com\.?(?::\d+)?(?:[/?#]|$))/i;
+// 支付、银行、浏览器内置页和扩展商店不读取、不操作；网址里不带 bank、pay 的国内银行（建行、中行、民生等）和云闪付按域名拦。
+const BLOCKED_URL = /^(?!https?:\/\/)|pay|bank|wallet|checkout|cashier|^https?:\/\/(?:(?:microsoftedge\.microsoft\.com\.?(?::\d+)?\/addons|chrome\.google\.com\.?(?::\d+)?\/webstore)(?:[/?#]|$)|chromewebstore\.google\.com\.?(?::\d+)?(?:[/?#]|$))|^https?:\/\/(?:[^/?#]*[.@])?(?:ccb\.com|boc\.cn|icbc\.com|abchina\.com|cmbchina\.com|psbc\.com|95559\.com|cmbc\.com|cib\.com|spdb\.com|cgbchina\.com|hxb\.com|bosc\.cn|95516\.com)(?:\.cn)?\.?(?::\d+)?(?:[/?#]|$)/i;
 const BLOCKED_PAGE = '这个页面不让我碰';
 const ACTIVE_TAB = { active: true, lastFocusedWindow: true };
 
@@ -352,7 +352,8 @@ function pageCommand([blockedUrl, expectedUrl], cmd, args) {
     const form = el.form || el.closest('form');
     const submitter = !!form && el.matches('button,input') && ['submit', 'image'].includes(el.type) ? el : null;
     const submit = !!form && (action === 'enter' || action === 'click' && submitter);
-    if (action === 'click' && el.matches('a[href]') && !allowed(el.href)) return '这个页面不让我碰';
+    const link = el.closest('a[href]');
+    if (action === 'click' && link && !allowed(link.href)) return '这个页面不让我碰';
     if (submit) {
       const destination = submitter?.hasAttribute('formaction') ? submitter.formAction : form.action;
       if (destination && !allowed(destination)) return '这个页面不让我碰';

@@ -33,5 +33,7 @@ contextBridge.exposeInMainWorld('petAPI', {
   revokeUiApp: proc => ipcRenderer.invoke('ui:revoke', proc),
   browserStatus: () => ipcRenderer.invoke('browser:status'),
   openBrowserFolder: () => ipcRenderer.invoke('browser:open-folder'),
-  installBrowserExtension: () => ipcRenderer.invoke('browser:install')
+  installBrowserExtension: () => ipcRenderer.invoke('browser:install'),
+  deleteAppFlow: (app, name) => ipcRenderer.invoke('ui:flow-delete', app, name),
+  isAdmin: () => ipcRenderer.invoke('keyremap:admin')
 });

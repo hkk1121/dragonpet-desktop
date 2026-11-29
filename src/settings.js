@@ -1,8 +1,8 @@
-const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'windowPerchEnabled', 'voiceEnabled', 'voiceVolume',
+const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel', 'walkEnabled', 'freePlace', 'pinGPT', 'topOnFullscreen', 'displayId', 'typeEnabled', 'gazeEnabled', 'edgePeekEnabled', 'windowPerchEnabled', 'selfFeedEnabled', 'voiceEnabled', 'voiceVolume',
   'petName', 'userName', 'personality', 'replyStyle', 'memoryEnabled', 'memories', 'proactiveEnabled', 'aboutMe', 'windowAware', 'voiceInputEnabled', 'voiceInputKey', 'voiceInputKeyLabel',
-  'wakeEnabled', 'wakeWord', 'wakeKeyword',
+  'wakeEnabled', 'wakeWord', 'wakeKeyword', 'followUpEnabled', 'followUpSeconds',
   'screenEnabled', 'visionModel', 'screenBlacklist', 'toolsEnabled',
-  'dshEnabled', 'dshPath', 'dshModel', 'dshWorkDir', 'topLevel'];
+  'dshEnabled', 'dshPath', 'dshModel', 'dshWorkDir', 'topLevel', 'azurKeyRemap'];
 
 (async () => {
   const config = await petAPI.getConfig();
@@ -20,8 +20,11 @@ const FIELDS = ['apiKey', 'baseURL', 'proxy', 'model', 'maxHistory', 'sizeLevel'
     }
   }
   showTopLevel();
+  document.getElementById('azurKeyRemap').dispatchEvent(new Event('change'));
   uiApps = config.uiApps;
   appNotes = config.appNotes;
+  appGuides = config.appGuides;
+  appFlows = config.appFlows;
   showUiApps();
   if (config.apiKey) loadModels();
   // 读完配置才能保存，否则空表单会把配置覆盖掉
@@ -143,6 +146,8 @@ petAPI.on('config:changed', newConfig => {
   if (document.activeElement !== memories) memories.value = newConfig.memories;
   uiApps = newConfig.uiApps;
   appNotes = newConfig.appNotes;
+  appGuides = newConfig.appGuides;
+  appFlows = newConfig.appFlows;
   showUiApps();
 });
 
@@ -170,6 +175,8 @@ topLevel.addEventListener('input', showTopLevel);
 // 允许她操作的软件：小框里显示个数，点「管理」弹出列表，撤销马上生效（不用点保存）
 let uiApps = [];
 let appNotes = {};             // 她记下的每个软件的操作经验，显示在软件名下面
+let appGuides = {};            // 她记下的游戏玩法笔记，显示在经验下面
+let appFlows = {};
 const uiAppsDialog = document.getElementById('uiAppsDialog');
 function showUiApps() {
   document.getElementById('uiAppsCount').textContent = uiApps.length ? `已允许 ${uiApps.length} 个软件` : '还没有允许过软件';
@@ -179,11 +186,32 @@ function showUiApps() {
     row.className = 'row app-row';
     const name = document.createElement('span');
     name.textContent = proc;
-    if (appNotes[proc]) {
+    if (appNotes[proc] || appGuides[proc]) {
       const note = document.createElement('div');
       note.className = 'tip';
-      note.textContent = appNotes[proc];
+      note.textContent = [appNotes[proc], appGuides[proc] && `玩法笔记：${appGuides[proc]}`].filter(Boolean).join('\n');
+      note.style.whiteSpace = 'pre-wrap';
       name.append(note);
+    }
+    for (const flowName of Object.keys(Object.hasOwn(appFlows, proc) ? appFlows[proc] : {})) {
+      const flow = document.createElement('div');
+      flow.className = 'row app-row';
+      const label = document.createElement('span');
+      label.textContent = flowName;
+      const remove = document.createElement('button');
+      remove.className = 'small';
+      remove.type = 'button';
+      remove.textContent = '删除流程';
+      remove.addEventListener('click', async () => {
+        remove.disabled = true;
+        try {
+          await petAPI.deleteAppFlow(proc, flowName);
+        } finally {
+          remove.disabled = false;
+        }
+      });
+      flow.append(label, remove);
+      name.append(flow);
     }
     const revoke = document.createElement('button');
     revoke.className = 'small';
@@ -265,4 +293,10 @@ document.getElementById('wakeTest').addEventListener('click', async e => {
     stream?.getTracks().forEach(t => t.stop());
     e.target.disabled = false;
   }
+});
+
+// 蓝色星原换人键：勾上时查一下是不是管理员身份，不是就提示
+const azurKeyRemap = document.getElementById('azurKeyRemap');
+azurKeyRemap.addEventListener('change', async () => {
+  document.getElementById('azurKeyRemapAdmin').hidden = !azurKeyRemap.checked || await petAPI.isAdmin();
 });

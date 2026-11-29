@@ -27,6 +27,8 @@ public static class Uia {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
@@ -192,7 +194,13 @@ public static class Uia {
   // 悬停时鼠标留在那里（移走菜单就收起了），其他操作完把鼠标移回原位
   static void MouseClick(int x, int y, string how, int wheel) {
     POINT old; GetCursorPos(out old);
-    SetCursorPos(x, y); Thread.Sleep(80);   // 先停一下让悬停生效（CEF 自绘按钮要先收到 hover）
+    SetCursorPos(x, y);
+    // 游戏只认真的鼠标移动事件，光改光标位置它不知道鼠标到哪了：原地来回挪 1 像素
+    var nudge = new INPUT { type = 0 }; nudge.mi.dwFlags = 0x0001; nudge.mi.dx = 1;
+    SendInput(1, new[] { nudge }, Marshal.SizeOf(typeof(INPUT)));
+    nudge.mi.dx = -1;
+    SendInput(1, new[] { nudge }, Marshal.SizeOf(typeof(INPUT)));
+    Thread.Sleep(80);   // 先停一下让悬停生效（CEF 自绘按钮要先收到 hover）
     if (how == "hover") { Thread.Sleep(600); return; }
     if (how == "scroll") {
       var w = new INPUT { type = 0 }; w.mi.dwFlags = 0x0800; w.mi.mouseData = unchecked((uint)(wheel * 120));
@@ -203,11 +211,11 @@ public static class Uia {
       var down = new INPUT { type = 0 }; down.mi.dwFlags = how == "right" ? 0x0008u : 0x0002u;
       var up = new INPUT { type = 0 }; up.mi.dwFlags = how == "right" ? 0x0010u : 0x0004u;
       SendInput(1, new[] { down }, Marshal.SizeOf(typeof(INPUT)));
-      Thread.Sleep(35);
+      Thread.Sleep(60);
       SendInput(1, new[] { up }, Marshal.SizeOf(typeof(INPUT)));
       if (i == 0 && how == "double") Thread.Sleep(60);
     }
-    Thread.Sleep(60);
+    Thread.Sleep(120);   // 游戏按帧读鼠标位置，放回去太早会当成在原来的位置松开
     SetCursorPos(old.X, old.Y);
   }
 
@@ -607,13 +615,18 @@ public static class Uia {
   public static string Shot(long hwnd, string path, int maxSide) { return Shot(hwnd, path, maxSide, 0, 0, 0); }
 
   // 放大截图：zoom > 0 时只截以 (cx, cy)（占窗口宽高的比例）为中心、宽高各占 zoom 的一块原始分辨率区域，输出末尾多一列裁剪区域（占窗口的比例 左,上,宽,高）
-  public static string Shot(long hwnd, string path, int maxSide, double cx, double cy, double zoom) {
+  public static string Shot(long hwnd, string path, int maxSide, double cx, double cy, double zoom) { return Shot(hwnd, path, maxSide, cx, cy, zoom, false); }
+  public static string Shot(long hwnd, string path, int maxSide, double cx, double cy, double zoom, bool foregroundOnly) {
     Init();
     try {
       IntPtr h = new IntPtr(hwnd);
       if (!IsWindow(h)) return "gone";
+      if (foregroundOnly && GetForegroundWindow() != h) return "background";
       if (maxSide <= 0) maxSide = 1280;
-      if (IsIconic(h)) { ShowWindow(h, 9); Thread.Sleep(300); }   // 最小化的窗口没法截，先还原
+      if (IsIconic(h)) {
+        if (foregroundOnly) return "background";
+        ShowWindow(h, 9); Thread.Sleep(300);   // 最小化的窗口没法截，先还原
+      }
       var vb = Bounds(h);
       RECT wr; GetWindowRect(h, out wr);
       if (vb.Width < 1 || vb.Height < 1) return "fail\t窗口大小为 0";
@@ -628,7 +641,8 @@ public static class Uia {
       if (bmp == null || ForceScreenCopy || IsBlack(bmp)) {
         // PrintWindow 全黑（GPU 合成的窗口常见）：退回屏幕拷贝，要先切到前台，否则拷到的是遮住它的别的窗口
         if (bmp != null) bmp.Dispose();
-        if (!Activate(h)) return NoFront; Thread.Sleep(150);
+        if (foregroundOnly) { if (GetForegroundWindow() != h || IsIconic(h)) return "background"; }
+        else { if (!Activate(h)) return NoFront; Thread.Sleep(150); }
         vb = Bounds(h);
         bmp = new Bitmap(vb.Width, vb.Height, PixelFormat.Format32bppRgb);
         using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(vb.X, vb.Y, 0, 0, vb.Size);
@@ -647,31 +661,67 @@ public static class Uia {
       }
       double scale = Math.Min(1.0, (double)maxSide / Math.Max(bmp.Width, bmp.Height));
       int w = Math.Max(1, (int)Math.Round(bmp.Width * scale)), hh = Math.Max(1, (int)Math.Round(bmp.Height * scale));
-      using (bmp)
-      using (var small = new Bitmap(w, hh, PixelFormat.Format24bppRgb)) {
-        using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(bmp, 0, 0, w, hh); }
-        ImageCodecInfo jpg = null;
-        foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpg = c;
-        var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
-        small.Save(path, jpg, ep);
+      using (bmp) {
+        if (foregroundOnly && (GetForegroundWindow() != h || IsIconic(h))) return "background";
+        using (var small = new Bitmap(w, hh, PixelFormat.Format24bppRgb)) {
+          using (var g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(bmp, 0, 0, w, hh); }
+          ImageCodecInfo jpg = null;
+          foreach (var c in ImageCodecInfo.GetImageEncoders()) if (c.MimeType == "image/jpeg") jpg = c;
+          var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
+          small.Save(path, jpg, ep);
+        }
       }
       return "shot\t" + w + "\t" + hh + "\t" + RectStr(vb) + "\t" + method + region;
     } catch (Exception ex) { return "fail\t" + Clean(ex.GetType().Name + ": " + ex.Message, 200); }
   }
 
-  public static string ClickAt(long hwnd, int x, int y, int imgW, int imgH, string how) {
+  public static string ClickAt(long hwnd, int x, int y, int imgW, int imgH, string how) { return ClickAt(hwnd, x, y, imgW, imgH, how, 0, null, null); }
+  public static string ClickAt(long hwnd, int x, int y, int imgW, int imgH, string how, int owner, string flag, string shotRect) {
     Init();
     try {
       IntPtr h = new IntPtr(hwnd);
       if (!IsWindow(h)) return "gone";
       if (imgW < 1 || imgH < 1) return "fail\t图片宽高无效";
-      if (!Activate(h)) return NoFront;
+      if (flag != null) {
+        string state = FlowWindow(hwnd, owner, flag);
+        if (state != "ok") return state;
+      } else if (!Activate(h)) return NoFront;
       var vb = Bounds(h);
       if (vb.Width < 1 || vb.Height < 1) return "fail\t窗口大小为 0";
       // 窗口宽高比和截图时对不上：窗口大小变了，按截图换算会点偏，要求重新截图
       double ra = (double)vb.Width / vb.Height, rb = (double)imgW / imgH;
       if (Math.Abs(ra - rb) / rb > 0.02) return "changed";
       int sx = vb.X + (int)Math.Round(x * (double)vb.Width / imgW), sy = vb.Y + (int)Math.Round(y * (double)vb.Height / imgH);
+      if (flag != null) {
+        if (shotRect != RectStr(vb) || x < 0 || y < 0 || x >= imgW || y >= imgH) return "changed";
+        var point = new POINT { X = sx, Y = sy };
+        POINT old; GetCursorPos(out old);
+        SetCursorPos(sx, sy);
+        try {
+          // 游戏只认真的鼠标移动事件：原地来回挪 1 像素
+          var nudge = new INPUT { type = 0 }; nudge.mi.dwFlags = 0x0001; nudge.mi.dx = 1;
+          SendInput(1, new[] { nudge }, Marshal.SizeOf(typeof(INPUT)));
+          nudge.mi.dx = -1;
+          SendInput(1, new[] { nudge }, Marshal.SizeOf(typeof(INPUT)));
+          Thread.Sleep(80);
+          string state = FlowWindow(hwnd, owner, flag);
+          if (state != "ok") return state;
+          if (shotRect != RectStr(Bounds(h))) return "changed";
+          if (GetAncestor(WindowFromPoint(point), 2) != h) return "fail\t目标被别的窗口盖住";
+          POINT now; GetCursorPos(out now);
+          if (Math.Abs(now.X - sx) > 2 || Math.Abs(now.Y - sy) > 2) return "fail\t鼠标已经移开";
+          var down = new INPUT { type = 0 }; down.mi.dwFlags = 0x0002;
+          var up = new INPUT { type = 0 }; up.mi.dwFlags = 0x0004;
+          int size = Marshal.SizeOf(typeof(INPUT));
+          if (SendInput(1, new[] { down }, size) != 1) return "fail\t鼠标按下失败";
+          try { Thread.Sleep(60); } finally { SendInput(1, new[] { up }, size); }
+          Thread.Sleep(120);   // 游戏按帧读鼠标位置，放回去太早会当成在原来的位置松开
+          return "ok";
+        } finally {
+          POINT now; GetCursorPos(out now);
+          if (GetForegroundWindow() == h && Math.Abs(now.X - sx) <= 2 && Math.Abs(now.Y - sy) <= 2) SetCursorPos(old.X, old.Y);
+        }
+      }
       // 点击前后各截一次窗口，都缩成 64×64（每格是一块区域的平均色，细的文字变了也看得出），比有几格颜色变了，返回百分比；窗口没了返回 closed
       // 用 PrintWindow 只截窗口自己，不受盖在上面的桌宠动画等干扰；全黑（GPU 合成的窗口）时退回屏幕拷贝
       Func<Bitmap> grab = () => {
@@ -701,11 +751,16 @@ public static class Uia {
   }
 
   // 只找窗口不读元素，输出格式同 List 的第一行；没找到输出 none
-  public static string Find(string query, bool exact, uint self) {
+  public static string Find(string query, bool exact, uint self) { return Find(query, exact, self, false); }
+  public static string Find(string query, bool exact, uint self, bool withOwner) {
     Init();
     string name, title;
     IntPtr h = FindWin(query, exact, self, out name, out title);
-    return h == IntPtr.Zero ? "none" : "window\t" + Clean(name, 100) + "\t" + Clean(title, 200) + "\t" + h.ToInt64() + "\t" + RectStr(Bounds(h));
+    if (h == IntPtr.Zero) return "none";
+    uint owner;
+    GetWindowThreadProcessId(h, out owner);
+    return "window\t" + Clean(name, 100) + "\t" + Clean(title, 200) + "\t" + h.ToInt64() + "\t" + RectStr(Bounds(h))
+      + (withOwner ? "\t" + owner : "");
   }
 
   // 窗口操作：minimize / maximize / restore / close（发关闭消息，和点右上角叉一样）/ top / untop（置顶、取消置顶）/ move（挪到下一块屏幕，位置按比例）
@@ -746,16 +801,40 @@ public static class Uia {
 
   // 往窗口按键：vks 为逗号分隔的虚拟键码，按顺序全部按下，停 holdMs 毫秒再倒序松开，重复 times 次；mode down 只按下不松开（一直按住），up 只松开
   // 带扫描码发送，游戏也能收到；输出「ok<Tab>进程名<Tab>标题」，没找到窗口输出 none
-  public static string Keys(string query, bool exact, uint self, string vks, int times, int holdMs, string mode) {
+  public static string Keys(string query, bool exact, uint self, string vks, int times, int holdMs, string mode) { return Keys(query, exact, self, vks, times, holdMs, mode, 0, null); }
+  public static string Keys(string query, bool exact, uint self, string vks, int times, int holdMs, string mode, int owner, string flag) {
     Init();
     string name, title;
     IntPtr h = FindWin(query, exact, self, out name, out title);
-    if (h == IntPtr.Zero) return "none";
-    if (!Activate(h)) return NoFront;
+    if (h == IntPtr.Zero) return flag == null ? "none" : "gone";
+    if (flag == null && !Activate(h)) return NoFront;
     byte[] codes = Array.ConvertAll(vks.Split(','), byte.Parse);
     // 方向键、Insert/Delete/Home/End/PgUp/PgDn、Win、菜单键是扩展键，要带 KEYEVENTF_EXTENDEDKEY，否则会被当成小键盘
     byte[] ext = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0xA3, 0xA5 };
     Action<byte, bool> send = (k, up) => keybd_event(k, (byte)MapVirtualKey(k, 0), (up ? 2u : 0u) | (Array.IndexOf(ext, k) >= 0 ? 1u : 0u), UIntPtr.Zero);
+    if (flag != null) {
+      bool sent = false;
+      for (int i = 0; i < times; i++) {
+        int pressed = 0;
+        try {
+          foreach (byte k in codes) {
+            string state = FlowWindow(h.ToInt64(), owner, flag);
+            if (state != "ok") return sent && state == "background" ? "interrupted" : state;
+            send(k, false); pressed++; sent = true;
+            Thread.Sleep(30);
+          }
+          for (int remaining = Math.Max(holdMs, 40); remaining > 0; remaining -= 50) {
+            string state = FlowWindow(h.ToInt64(), owner, flag);
+            if (state != "ok") return state == "background" ? "interrupted" : state;
+            Thread.Sleep(Math.Min(remaining, 50));
+          }
+        } finally {
+          for (int j = pressed - 1; j >= 0; j--) send(codes[j], true);
+        }
+        Thread.Sleep(60);
+      }
+      return "ok";
+    }
     for (int i = 0; i < (mode == "press" ? times : 1); i++) {
       if (mode != "up") foreach (byte k in codes) { send(k, false); Thread.Sleep(30); }
       if (mode == "down") break;
@@ -793,5 +872,52 @@ public static class Uia {
     }
     POINT p; GetCursorPos(out p);
     return "ok\t" + p.X + "," + p.Y;
+  }
+
+  // 后台连点 / 连按：vks 为空时每隔 intervalMs 毫秒在鼠标位置点一下 button，否则往 query 窗口按一下 vks 的键；flag 文件被删、桌宠进程 self 退出或跑满 maxMs 毫秒时停
+  // 前台是桌宠自己（用户在和她说话）时先不点不按，按键时前台不是目标窗口也先不按，免得按到别的窗口；输出「ok<Tab>点了几下<Tab>进程名<Tab>标题」，没找到窗口输出 none
+  public static string Repeat(string flag, uint self, string button, string query, bool exact, string vks, int intervalMs, int maxMs) {
+    Init();
+    IntPtr h = IntPtr.Zero;
+    string name = "", title = "";
+    byte[] codes = null;
+    if (vks != "") {
+      h = FindWin(query, exact, self, out name, out title);
+      if (h == IntPtr.Zero) return "none";
+      if (!Activate(h)) return NoFront;
+      codes = Array.ConvertAll(vks.Split(','), byte.Parse);
+    }
+    byte[] ext = { 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0xA3, 0xA5 };
+    Action<byte, bool> key = (k, up) => keybd_event(k, (byte)MapVirtualKey(k, 0), (up ? 2u : 0u) | (Array.IndexOf(ext, k) >= 0 ? 1u : 0u), UIntPtr.Zero);
+    uint down = button == "right" ? 0x0008u : button == "middle" ? 0x0020u : 0x0002u;
+    Action<uint> mouse = f => { var input = new INPUT { type = 0 }; input.mi.dwFlags = f; SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))); };
+    var watch = Stopwatch.StartNew();
+    int count = 0;
+    while (watch.ElapsedMilliseconds < maxMs && System.IO.File.Exists(flag)) {
+      try { if (Process.GetProcessById((int)self).HasExited) break; } catch { break; }
+      IntPtr fg = GetForegroundWindow();
+      uint fp; GetWindowThreadProcessId(fg, out fp);
+      if (fp != self && (codes == null || fg == h)) {
+        if (codes == null) {
+          mouse(down); Thread.Sleep(30); mouse(down * 2);
+        } else {
+          foreach (byte k in codes) { key(k, false); Thread.Sleep(20); }
+          Thread.Sleep(40);
+          for (int j = codes.Length - 1; j >= 0; j--) key(codes[j], true);
+        }
+        count++;
+      }
+      Thread.Sleep(intervalMs);
+    }
+    return "ok\t" + count + "\t" + Clean(name, 100) + "\t" + Clean(title, 200);
+  }
+
+  public static string FlowWindow(long hwnd, int owner, string flag) {
+    if (!System.IO.File.Exists(flag)) return "stopped";
+    var h = new IntPtr(hwnd);
+    uint pid;
+    GetWindowThreadProcessId(h, out pid);
+    if (pid == 0 || pid != (uint)owner || !IsWindowVisible(h)) return "gone";
+    return GetForegroundWindow() == h && !IsIconic(h) ? "ok" : "background";
   }
 }

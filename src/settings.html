@@ -238,6 +238,7 @@
       <div class="row tip" style="justify-content: space-between"><span>低</span><span>中</span><span>高</span></div>
       <label class="check"><input id="topOnFullscreen" type="checkbox">全屏时保持显示 <span class="tip">压在无边框全屏游戏/视频上面；关闭则全屏时隐藏，退出全屏后自动出现</span></label>
       <label class="check"><input id="typeEnabled" type="checkbox">跟着我打字 <span class="tip">你打字时她也坐下来敲键盘；只统计按键次数，不记录按了什么</span></label>
+      <label class="check"><input id="selfFeedEnabled" type="checkbox">自己找吃的 <span class="tip">饿了（饱食度低于 30）又闲着时，她会从投喂菜单里挑一样自己吃；自己吃只加饱食度，不加好感度</span></label>
     </div>
 
     <div class="card">
@@ -260,6 +261,9 @@
       </div>
       <div id="asrStatus" class="tip"></div>
       <label class="check"><input id="wakeEnabled" type="checkbox">语音唤醒 <span class="tip">不用按键，喊「小龙娘」「龙娘」「GPT龙娘」叫她，3 秒内开口说，停顿 1.5 秒自动发送，按语音输入快捷键马上发送；开着时麦克风一直开着，都在本机识别，不上传</span></label>
+      <label class="check"><input id="followUpEnabled" type="checkbox">连续对话 <span class="tip">要先开语音唤醒；用语音跟她说话后，她回完话会接着听一会儿，直接说就能接着聊，不用再喊唤醒词；没开口就要重新喊</span></label>
+      <label>连续对话等多久（秒） <span class="tip">她回完话后等你开口的时间，3~120 秒；也可以直接跟她说「多等我一会儿」「等我 30 秒」让她自己调</span></label>
+      <input id="followUpSeconds" type="number" min="3" max="120">
       <label>自定义唤醒词 <span class="tip">可以不填；填好后点「录音适配」，照提示喊 3 遍，适配好后只认这个词，没适配上就用默认唤醒词</span></label>
       <div class="row">
         <input id="wakeWord" type="text" placeholder="比如：小龙、Hey 龙娘">
@@ -341,6 +345,12 @@
         <span>允许她操作的软件 <span id="uiAppsCount" class="tip"></span></span>
         <button id="uiAppsOpen" class="small" type="button">管理</button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">游戏定制</div>
+      <label class="check"><input id="azurKeyRemap" type="checkbox">蓝色星原：换人键改成 2 / 3 / 4 <span class="tip">键盘 1 键坏了时用：游戏窗口在前台时，按 2 / 3 / 4 当成 1 / 2 / 3（只改主键盘上面那排，小键盘不变）；在游戏里输数字请用小键盘。小龙娘开着才有效</span></label>
+      <div id="azurKeyRemapAdmin" class="tip" hidden>小龙娘现在不是以管理员身份运行：游戏是管理员身份运行的话按键改不了，请退出后右键「以管理员身份运行」小龙娘</div>
     </div>
 
     <div class="card">
