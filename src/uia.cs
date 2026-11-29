@@ -604,7 +604,10 @@ public static class Uia {
     return true;
   }
 
-  public static string Shot(long hwnd, string path, int maxSide) {
+  public static string Shot(long hwnd, string path, int maxSide) { return Shot(hwnd, path, maxSide, 0, 0, 0); }
+
+  // 放大截图：zoom > 0 时只截以 (cx, cy)（占窗口宽高的比例）为中心、宽高各占 zoom 的一块原始分辨率区域，输出末尾多一列裁剪区域（占窗口的比例 左,上,宽,高）
+  public static string Shot(long hwnd, string path, int maxSide, double cx, double cy, double zoom) {
     Init();
     try {
       IntPtr h = new IntPtr(hwnd);
@@ -631,6 +634,17 @@ public static class Uia {
         using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(vb.X, vb.Y, 0, 0, vb.Size);
         method = "CopyFromScreen";
       }
+      string region = "";
+      if (zoom > 0) {
+        // 区域至少 480 像素宽（小窗口就整个截），宽高比和窗口一样，靠边时整体挪回窗口里
+        int cw = Math.Min(bmp.Width, Math.Max((int)(bmp.Width * zoom), 480)), ch = Math.Max(1, cw * bmp.Height / bmp.Width);
+        int cl = Math.Min(Math.Max((int)(cx * bmp.Width) - cw / 2, 0), bmp.Width - cw), ct = Math.Min(Math.Max((int)(cy * bmp.Height) - ch / 2, 0), bmp.Height - ch);
+        var part = bmp.Clone(new Rectangle(cl, ct, cw, ch), PixelFormat.Format32bppRgb);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        region = string.Format(inv, "\t{0:0.000000},{1:0.000000},{2:0.000000},{3:0.000000}", (double)cl / bmp.Width, (double)ct / bmp.Height, (double)cw / bmp.Width, (double)ch / bmp.Height);
+        bmp.Dispose();
+        bmp = part;
+      }
       double scale = Math.Min(1.0, (double)maxSide / Math.Max(bmp.Width, bmp.Height));
       int w = Math.Max(1, (int)Math.Round(bmp.Width * scale)), hh = Math.Max(1, (int)Math.Round(bmp.Height * scale));
       using (bmp)
@@ -641,7 +655,7 @@ public static class Uia {
         var ep = new EncoderParameters(1); ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 80L);
         small.Save(path, jpg, ep);
       }
-      return "shot\t" + w + "\t" + hh + "\t" + RectStr(vb) + "\t" + method;
+      return "shot\t" + w + "\t" + hh + "\t" + RectStr(vb) + "\t" + method + region;
     } catch (Exception ex) { return "fail\t" + Clean(ex.GetType().Name + ": " + ex.Message, 200); }
   }
 
@@ -753,8 +767,20 @@ public static class Uia {
   }
 
   // 在鼠标当前位置按鼠标键（不移动鼠标）：button left / right / middle；mode click 单击 times 次、hold 按住 holdMs 毫秒再松开、down 一直按住不松、up 松开
-  public static string Mouse(string button, string mode, int times, int holdMs) {
+  public static string Mouse(string button, string mode, int times, int holdMs, int dx, int dy) {
     Init();
+    if (mode == "move") {
+      // 相对移动（游戏里是转视角）：分成每步不超过 40 的小段，约 10 毫秒一步，一下子挪太远有的游戏会丢掉
+      int steps = Math.Max(1, (Math.Max(Math.Abs(dx), Math.Abs(dy)) + 39) / 40), mx = 0, my = 0;
+      for (int i = 1; i <= steps; i++) {
+        var m = new INPUT { type = 0 }; m.mi.dwFlags = 0x0001; m.mi.dx = dx * i / steps - mx; m.mi.dy = dy * i / steps - my;
+        mx += m.mi.dx; my += m.mi.dy;
+        SendInput(1, new[] { m }, Marshal.SizeOf(typeof(INPUT)));
+        Thread.Sleep(10);
+      }
+      POINT q; GetCursorPos(out q);
+      return "ok\t" + q.X + "," + q.Y;
+    }
     uint down = button == "right" ? 0x0008u : button == "middle" ? 0x0020u : 0x0002u;
     Action<uint> send = f => { var input = new INPUT { type = 0 }; input.mi.dwFlags = f; SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))); };
     for (int i = 0; i < (mode == "click" ? times : 1); i++) {

@@ -61,7 +61,6 @@ visionModelSelect.addEventListener('change', () => {
 });
 document.getElementById('loadModels').addEventListener('click', loadModels);
 document.getElementById('apiKey').addEventListener('change', loadModels);
-document.getElementById('baseURL').addEventListener('change', loadModels);
 document.getElementById('proxy').addEventListener('change', loadModels);
 
 // 用当前填写的 API Key 和地址读取可用模型，填入下拉框
