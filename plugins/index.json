@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "id": "azur-promilia",
+      "name": "蓝色星原助手",
+      "version": "1.0.0",
+      "api": 1,
+      "description": "蓝色星原：旅谣的游戏辅助：扫地图认路（问「我在哪」、记住地点、问某地在哪），自动拾取和开采，换人键改成 2 / 3 / 4",
+      "files": [
+        {
+          "path": "game.cs",
+          "sha256": "f044e271e4bb5488175a9affee4609e4bf99e22d5e2cfcd4fca1069a9a15c531",
+          "size": 53283
+        },
+        {
+          "path": "main.js",
+          "sha256": "15d7af65329f9d6b4185b5185d1885c45b7854f78647c71a0cd2516e0aea6300",
+          "size": 33985
+        },
+        {
+          "path": "plugin.json",
+          "sha256": "5c140cebe081b51a0a2c29538300b12f7a5ea8282522d998188a4f60ff3da169",
+          "size": 320
+        },
+        {
+          "path": "road.ps1",
+          "sha256": "22e5543c7c8880d420d565444807dae634866256e7aa6464ab012bfa5597cabe",
+          "size": 21108
+        }
+      ]
+    }
+  ]
+}
